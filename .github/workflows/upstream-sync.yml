@@ -120,12 +120,26 @@ jobs:
                 | awk -F '\t' '{ printf "- `%s` (+%s / -%s lines)\n", $3, $1, $2 }'
               diff_bytes=$(wc -c < "$actions_diff")
               if [ "$diff_bytes" -le 40000 ]; then
+                diff_fence=$(awk '
+                  {
+                    line = $0
+                    while (match(line, /~+/)) {
+                      if (RLENGTH > longest) longest = RLENGTH
+                      line = substr(line, RSTART + RLENGTH)
+                    }
+                  }
+                  END {
+                    fence_size = longest + 1
+                    if (fence_size < 3) fence_size = 3
+                    for (i = 0; i < fence_size; i++) printf "~"
+                  }
+                ' "$actions_diff")
                 echo
                 echo "<details><summary>Upstream diff</summary>"
                 echo
-                echo '```diff'
+                echo "${diff_fence}diff"
                 cat "$actions_diff"
-                echo '```'
+                echo "$diff_fence"
                 echo
                 echo "</details>"
               else
@@ -250,7 +264,7 @@ jobs:
                 replacing = 1
                 next
               }
-              /<!-- upstream-sync:end -->/ { replacing = 0; next }
+              /^<!-- upstream-sync:end -->\r?$/ { replacing = 0; next }
               !replacing { print }
             ' "$RUNNER_TEMP/upstream-sync-existing-body.md" > "$RUNNER_TEMP/upstream-sync-pr-body.md"
             if ! grep -Fq '<!-- upstream-sync:start -->' "$RUNNER_TEMP/upstream-sync-existing-body.md"; then
