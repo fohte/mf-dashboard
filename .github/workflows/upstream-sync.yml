@@ -121,27 +121,19 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git show-ref --verify --quiet "refs/remotes/origin/$UPSTREAM_BRANCH"; then
-            git switch --create "$UPSTREAM_BRANCH" "origin/$UPSTREAM_BRANCH"
-            if ! git merge --no-edit origin/main; then
-              git merge --abort
-              echo "Merging fork main into the PR branch failed. Resolve it manually and record the imported upstream SHA in $base_file in the same PR." >&2
-              echo "Review: $comparison_url" >&2
+          branch_ref="refs/heads/$UPSTREAM_BRANCH"
+          branch_sha=$(git ls-remote --heads origin "$branch_ref" | awk 'NR == 1 { print $1 }')
+          if [ -n "$branch_sha" ]; then
+            git fetch origin "$branch_ref"
+            if [ "$(git rev-parse FETCH_HEAD)" != "$branch_sha" ]; then
+              echo "The sync PR branch changed while it was being fetched. Retry the workflow." >&2
               exit 1
             fi
-          else
-            git switch --create "$UPSTREAM_BRANCH" origin/main
           fi
 
-          branch_base=$(tr -d '\r\n' < "$base_file")
-          if [ "$branch_base" = "$UPSTREAM_SHA" ]; then
-            {
-              echo "ready=true"
-              echo "comparison_base=$recorded_base"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          git switch --create "$UPSTREAM_BRANCH" origin/main
 
+          # The recorded base includes upstream commits imported through squash merges.
           if ! merge_tree_output=$(git merge-tree --write-tree --merge-base "$recorded_base" HEAD "$UPSTREAM_SHA"); then
             echo "Merging upstream main into the PR branch failed. Resolve it manually and record the imported upstream SHA in $base_file in the same PR. No PR was created." >&2
             echo "Review: $comparison_url" >&2
@@ -154,32 +146,37 @@ jobs:
           git add "$base_file"
           tree=$(git write-tree)
           sync_commit=$(printf 'Merge upstream main through %.12s\n' "$UPSTREAM_SHA" | git commit-tree "$tree" -p HEAD -p "$UPSTREAM_SHA")
-          git reset --hard "$sync_commit"
-          git push origin "HEAD:refs/heads/$UPSTREAM_BRANCH"
+          sync_tree=$(git rev-parse "$sync_commit^{tree}")
+          if [ -n "$branch_sha" ]; then
+            branch_tree=$(git rev-parse "$branch_sha^{tree}")
+            if [ "$branch_tree" != "$sync_tree" ]; then
+              git push --force-with-lease="$branch_ref:$branch_sha" origin "$sync_commit:$branch_ref"
+            fi
+          else
+            git push origin "$sync_commit:$branch_ref"
+          fi
 
           {
             echo "ready=true"
-            echo "comparison_base=$recorded_base"
+            echo "comparison_url=$comparison_url"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create or update the review PR
         if: steps.merge.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
-          REPOSITORY_OWNER: ${{ github.repository_owner }}
           UPSTREAM_SHA: ${{ steps.candidate.outputs.sha }}
           UPSTREAM_SHORT_SHA: ${{ steps.candidate.outputs.short_sha }}
-          COMPARISON_BASE: ${{ steps.merge.outputs.comparison_base }}
+          COMPARISON_URL: ${{ steps.merge.outputs.comparison_url }}
         run: |
           set -euo pipefail
-          compare_url="https://github.com/hiroppy/mf-dashboard/compare/$COMPARISON_BASE...$UPSTREAM_SHA"
           managed_body="$RUNNER_TEMP/upstream-sync-managed-body.md"
           cat > "$managed_body" <<EOF
           <!-- upstream-sync:start -->
           This PR proposes the latest upstream main commit that has remained on upstream main for at least 7 days.
 
           - Upstream commit: $UPSTREAM_SHA
-          - Upstream comparison: $compare_url
+          - Upstream comparison: $COMPARISON_URL
           - Update the recorded base in .upstream-sync-base when manually importing upstream changes.
 
           ### QA Plan
