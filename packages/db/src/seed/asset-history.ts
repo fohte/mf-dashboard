@@ -19,8 +19,8 @@ import {
 } from "./shared";
 import type { GroupMonthlyData } from "./transactions";
 
-const MAX_DAILY_ASSET_NOISE = 15_000;
-const MIN_MONTHLY_ASSET_TOTAL = MAX_DAILY_ASSET_NOISE + 1;
+export const MAX_DAILY_ASSET_NOISE = 15_000;
+export const ASSET_HISTORY_FLOOR_RATIO = 0.4;
 
 export function fitCategoriesWithinTotal(total: number, amounts: number[]): number[] {
   const sum = amounts.reduce((value, amount) => value + amount, 0);
@@ -41,13 +41,23 @@ export function fitCategoriesWithinTotal(total: number, amounts: number[]): numb
   return fitted;
 }
 
-export function limitMonthlyAssetChange(
-  nextMonthTotal: number,
-  proposedChange: number,
-  minimumTotal: number,
-): number {
-  const maxDecrease = Math.max(0, nextMonthTotal - minimumTotal);
-  return Math.min(proposedChange, maxDecrease);
+export function scaleMonthlyAssetChanges(
+  finalAssets: number,
+  monthlyChanges: number[],
+  floorRatio: number,
+): number[] {
+  let cumulativeDecrease = 0;
+  let maxDrawdown = 0;
+  for (let i = monthlyChanges.length - 1; i >= 0; i--) {
+    cumulativeDecrease += monthlyChanges[i]!;
+    maxDrawdown = Math.max(maxDrawdown, cumulativeDecrease);
+  }
+
+  if (maxDrawdown === 0) return monthlyChanges;
+
+  const floor = finalAssets * floorRatio;
+  const factor = Math.min(1, (finalAssets - floor) / maxDrawdown);
+  return monthlyChanges.map((change) => change * factor);
 }
 
 interface SeedAssetHistoryInput {
@@ -90,20 +100,25 @@ export async function seedAssetHistory({
     const monthlyAssets: Record<string, number> = {};
     const incomeData = groupMonthlyData[groupId].income;
     const expenseData = groupMonthlyData[groupId].expense;
+    const monthlyChanges = Array<number>(monthKeys.length - 1);
 
     monthlyAssets[latestMonth] = finalAssets;
     for (let i = monthKeys.length - 2; i >= 0; i--) {
       const nextMonth = monthKeys[i + 1]!;
-      const thisMonth = monthKeys[i]!;
       const netIncome = (incomeData[nextMonth] || 0) - (expenseData[nextMonth] || 0);
       const investmentChange = randInt(-20000, 30000);
-      const nextMonthTotal = monthlyAssets[nextMonth]!;
-      const monthlyChange = limitMonthlyAssetChange(
-        nextMonthTotal,
-        netIncome + investmentChange,
-        MIN_MONTHLY_ASSET_TOTAL,
-      );
-      monthlyAssets[thisMonth] = nextMonthTotal - monthlyChange;
+      monthlyChanges[i] = netIncome + investmentChange;
+    }
+
+    const scaledMonthlyChanges = scaleMonthlyAssetChanges(
+      finalAssets,
+      monthlyChanges,
+      ASSET_HISTORY_FLOOR_RATIO,
+    );
+    for (let i = monthKeys.length - 2; i >= 0; i--) {
+      const thisMonth = monthKeys[i]!;
+      const nextMonth = monthKeys[i + 1]!;
+      monthlyAssets[thisMonth] = monthlyAssets[nextMonth]! - scaledMonthlyChanges[i]!;
     }
     groupMonthlyAssets[groupId] = monthlyAssets;
   }
@@ -130,7 +145,7 @@ export async function seedAssetHistory({
         if (isLastDay) {
           data.push({ date: dateStr(y, m, d), total: finalAssets });
         } else if (isFirstDay) {
-          data.push({ date: dateStr(y, m, d), total: startAsset });
+          data.push({ date: dateStr(y, m, d), total: Math.round(startAsset) });
         } else {
           const frac = (d - 1) / maxDay;
           const base = startAsset + (endAsset - startAsset) * frac;

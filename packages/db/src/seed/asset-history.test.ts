@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { fitCategoriesWithinTotal, limitMonthlyAssetChange } from "./asset-history";
+import { fitCategoriesWithinTotal, scaleMonthlyAssetChanges } from "./asset-history";
 
 describe("fitCategoriesWithinTotal", () => {
   test("keeps category amounts unchanged when their sum is below or equal to the total", () => {
@@ -19,16 +19,16 @@ describe("fitCategoriesWithinTotal", () => {
   });
 });
 
-describe("limitMonthlyAssetChange", () => {
-  test("keeps a proposed monthly change when the minimum remains satisfied", () => {
-    expect(limitMonthlyAssetChange(100, 10, 20)).toBe(10);
+describe("scaleMonthlyAssetChanges", () => {
+  test("keeps changes when the maximum drawdown stays above the floor", () => {
+    expect(scaleMonthlyAssetChanges(100, [10, 20], 0.4)).toEqual([10, 20]);
   });
 
-  test("limits a decrease to the amount above the minimum", () => {
-    expect(limitMonthlyAssetChange(100, 100, 20)).toBe(80);
+  test("scales the full series by one factor when its drawdown exceeds the floor", () => {
+    expect(scaleMonthlyAssetChanges(100, [80, 20], 0.4)).toEqual([48, 12]);
   });
 
-  test("keeps asset growth when the proposed change is negative", () => {
-    expect(limitMonthlyAssetChange(100, -20, 20)).toBe(-20);
+  test("preserves the shape of increases and decreases", () => {
+    expect(scaleMonthlyAssetChanges(100, [60, -20, 80], 0.4)).toEqual([30, -10, 40]);
   });
 });
