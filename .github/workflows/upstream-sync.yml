@@ -1,0 +1,118 @@
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Federate GitHub token via octo-sts
+        id: octo-sts
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: ${{ github.repository }}
+          identity: ${{ github.event.repository.name }}-upstream-sync
+          domain: octo-sts.fohte.net
+
+      - name: Check out fork main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.octo-sts.outputs.token }}
+
+      - name: Fetch upstream main
+        run: git remote add upstream https://github.com/hiroppy/mf-dashboard.git && git fetch upstream main
+
+      - name: Select the latest eligible upstream commit
+        id: candidate
+        run: |
+          set -euo pipefail
+          sha=$(git log upstream/main --first-parent --before='7 days ago' -n 1 --format='%H')
+          if [ -z "$sha" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No upstream commit is at least 7 days old."
+            exit 0
+          fi
+
+          {
+            echo "found=true"
+            echo "sha=$sha"
+            echo "short_sha=${sha:0:12}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Merge eligible upstream commit into the PR branch
+        if: steps.candidate.outputs.found == 'true'
+        env:
+          UPSTREAM_SHA: ${{ steps.candidate.outputs.sha }}
+          UPSTREAM_BRANCH: upstream-sync
+        run: |
+          set -euo pipefail
+          git fetch origin main
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" origin/main; then
+            echo "Fork main already contains the selected upstream commit."
+            exit 0
+          fi
+
+          if git show-ref --verify --quiet "refs/remotes/origin/$UPSTREAM_BRANCH"; then
+            git switch --create "$UPSTREAM_BRANCH" "origin/$UPSTREAM_BRANCH"
+            git merge --no-edit origin/main
+          else
+            git switch --create "$UPSTREAM_BRANCH" origin/main
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git merge --no-ff --no-edit "$UPSTREAM_SHA"; then
+            git merge --abort
+            echo "Merging upstream main into the PR branch failed." >&2
+            exit 1
+          fi
+
+          git push origin "HEAD:refs/heads/$UPSTREAM_BRANCH"
+
+      - name: Create or update the review PR
+        if: steps.candidate.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
+          UPSTREAM_SHA: ${{ steps.candidate.outputs.sha }}
+          UPSTREAM_SHORT_SHA: ${{ steps.candidate.outputs.short_sha }}
+          UPSTREAM_BRANCH: upstream-sync
+        run: |
+          set -euo pipefail
+          git fetch upstream main
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" origin/main; then
+            exit 0
+          fi
+
+          compare_base=$(git merge-base origin/main upstream/main)
+          compare_url="https://github.com/hiroppy/mf-dashboard/compare/$compare_base...$UPSTREAM_SHA"
+          body_file="$RUNNER_TEMP/upstream-sync-pr-body.md"
+          cat > "$body_file" <<EOF
+          上流 main の更新をレビューするため、7 日以上前の最新 commit を取り込んでいます。
+
+          - 上流 commit: \`$UPSTREAM_SHA\`
+          - 上流の比較: $compare_url
+
+          差分を確認してから main へ取り込んでください。
+          EOF
+
+          title="Merge upstream main through $UPSTREAM_SHORT_SHA"
+          existing_pr=$(gh pr list --head "$UPSTREAM_BRANCH" --base main --state open --json url --jq '.[0].url // empty')
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --title "$title" --body-file "$body_file"
+          else
+            gh pr create --base main --head "$UPSTREAM_BRANCH" --title "$title" --body-file "$body_file"
+          fi
