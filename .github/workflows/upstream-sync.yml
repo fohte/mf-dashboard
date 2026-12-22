@@ -105,17 +105,18 @@ jobs:
 
           actions_section="$RUNNER_TEMP/upstream-sync-actions-section.md"
           actions_diff="$RUNNER_TEMP/upstream-sync-actions.diff"
-          git diff --no-ext-diff --unified=3 "$recorded_base" "$UPSTREAM_SHA" -- .github/workflows .github/actions > "$actions_diff"
+          protected_paths=(.github/workflows .github/actions)
+          git diff --no-ext-diff --unified=3 "$recorded_base" "$UPSTREAM_SHA" -- "${protected_paths[@]}" > "$actions_diff"
           {
             echo "### GitHub Actions changes excluded from this PR"
-            action_changes=$(git diff --name-status "$recorded_base" "$UPSTREAM_SHA" -- .github/workflows .github/actions)
+            action_changes=$(git diff --name-status "$recorded_base" "$UPSTREAM_SHA" -- "${protected_paths[@]}")
             if [ -z "$action_changes" ]; then
               echo "None."
             else
               echo "These paths keep their fork main contents. Review the upstream changes below and import them manually when appropriate."
               echo
               echo "Changed files (added and removed lines):"
-              git diff --numstat "$recorded_base" "$UPSTREAM_SHA" -- .github/workflows .github/actions \
+              git diff --numstat "$recorded_base" "$UPSTREAM_SHA" -- "${protected_paths[@]}" \
                 | awk -F '\t' '{ printf "- `%s` (+%s / -%s lines)\n", $3, $1, $2 }'
               diff_bytes=$(wc -c < "$actions_diff")
               if [ "$diff_bytes" -le 40000 ]; then
@@ -160,12 +161,16 @@ jobs:
 
           git switch --create "$UPSTREAM_BRANCH" origin/main
 
-          # Keep protected paths unchanged in the upstream side so they cannot cause merge conflicts.
+          # The sync token lacks workflows permission, so upstream Actions changes need manual review.
           sanitized_worktree="$RUNNER_TEMP/upstream-sync-sanitized"
           git worktree add --detach "$sanitized_worktree" "$UPSTREAM_SHA"
           trap 'git worktree remove --force "$sanitized_worktree" || true' EXIT
-          git -C "$sanitized_worktree" rm --force --ignore-unmatch -r -- .github/workflows .github/actions
-          git -C "$sanitized_worktree" checkout "$recorded_base" -- .github/workflows .github/actions
+          git -C "$sanitized_worktree" rm --force --ignore-unmatch -r -- "${protected_paths[@]}"
+          for path in "${protected_paths[@]}"; do
+            if git -C "$sanitized_worktree" cat-file -e "$recorded_base:$path" 2>/dev/null; then
+              git -C "$sanitized_worktree" checkout "$recorded_base" -- "$path"
+            fi
+          done
           git -C "$sanitized_worktree" add -A
           sanitized_tree=$(git -C "$sanitized_worktree" write-tree)
           sanitized_sha=$(printf 'Exclude GitHub Actions changes from upstream sync\n' | git commit-tree "$sanitized_tree" -p "$UPSTREAM_SHA")
@@ -196,6 +201,7 @@ jobs:
           {
             echo "ready=true"
             echo "comparison_url=$comparison_url"
+            echo "actions_section=$actions_section"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create or update the review PR
@@ -206,6 +212,7 @@ jobs:
           UPSTREAM_SHA: ${{ steps.candidate.outputs.sha }}
           UPSTREAM_SHORT_SHA: ${{ steps.candidate.outputs.short_sha }}
           COMPARISON_URL: ${{ steps.merge.outputs.comparison_url }}
+          ACTIONS_SECTION: ${{ steps.merge.outputs.actions_section }}
         run: |
           set -euo pipefail
           managed_body="$RUNNER_TEMP/upstream-sync-managed-body.md"
@@ -217,14 +224,14 @@ jobs:
           - Upstream comparison: $COMPARISON_URL
           - Update the recorded base in .upstream-sync-base when manually importing upstream changes.
 
-          $(cat "$actions_section")
+          $(cat "$ACTIONS_SECTION")
 
           ### QA Plan
 
           - Quality characteristics: security, functional suitability, compatibility.
           - Test techniques: checklist-based review of upstream changes, branch and boundary analysis, and the repository CI checks.
           - Primary conditions: no eligible update, an already imported commit, a new or existing sync PR, preserved protected paths, and conflicts outside those paths.
-          - Out-of-scope risks: GitHub Actions workflow execution and octo-sts permissions require a manual workflow dispatch after merge.
+          - Out-of-scope risks: excluded GitHub Actions changes are not applied, and upstream code may depend on them; the advanced recorded base means later sync PRs will not list those changes again.
 
           <!-- upstream-sync:end -->
           EOF
