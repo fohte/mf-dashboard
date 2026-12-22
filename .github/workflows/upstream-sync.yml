@@ -103,17 +103,51 @@ jobs:
             exit 1
           fi
 
-          action_changes=$(git diff --name-only "$recorded_base" "$UPSTREAM_SHA" -- .github/workflows .github/actions)
-          if [ -n "$action_changes" ]; then
-            {
-              echo "Upstream changes GitHub Actions files that require manual import. No branch was pushed and no PR was created."
-              echo "Review: $comparison_url"
-              echo "Record the manually imported upstream SHA in $base_file in the same PR."
+          actions_section="$RUNNER_TEMP/upstream-sync-actions-section.md"
+          actions_diff="$RUNNER_TEMP/upstream-sync-actions.diff"
+          protected_paths=(.github/workflows .github/actions)
+          git diff --no-ext-diff --unified=3 "$recorded_base" "$UPSTREAM_SHA" -- "${protected_paths[@]}" > "$actions_diff"
+          {
+            echo "### GitHub Actions changes excluded from this PR"
+            action_changes=$(git diff --name-status "$recorded_base" "$UPSTREAM_SHA" -- "${protected_paths[@]}")
+            if [ -z "$action_changes" ]; then
+              echo "None."
+            else
+              echo "These paths keep their fork main contents. Review the upstream changes below and import them manually when appropriate."
               echo
-              echo "$action_changes"
-            } | tee -a "$GITHUB_STEP_SUMMARY" >&2
-            exit 1
-          fi
+              echo "Changed files (added and removed lines):"
+              git diff --numstat "$recorded_base" "$UPSTREAM_SHA" -- "${protected_paths[@]}" \
+                | awk -F '\t' '{ printf "- `%s` (+%s / -%s lines)\n", $3, $1, $2 }'
+              diff_bytes=$(wc -c < "$actions_diff")
+              if [ "$diff_bytes" -le 40000 ]; then
+                diff_fence=$(awk '
+                  {
+                    line = $0
+                    while (match(line, /~+/)) {
+                      if (RLENGTH > longest) longest = RLENGTH
+                      line = substr(line, RSTART + RLENGTH)
+                    }
+                  }
+                  END {
+                    fence_size = longest + 1
+                    if (fence_size < 3) fence_size = 3
+                    for (i = 0; i < fence_size; i++) printf "~"
+                  }
+                ' "$actions_diff")
+                echo
+                echo "<details><summary>Upstream diff</summary>"
+                echo
+                echo "${diff_fence}diff"
+                cat "$actions_diff"
+                echo "$diff_fence"
+                echo
+                echo "</details>"
+              else
+                echo
+                echo "The patch is omitted because it exceeds 40,000 bytes. The file list and line counts are complete; review the full diff at $comparison_url."
+              fi
+            fi
+          } > "$actions_section"
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -141,8 +175,22 @@ jobs:
 
           git switch --create "$UPSTREAM_BRANCH" origin/main
 
+          # The sync token lacks workflows permission, so upstream Actions changes need manual review.
+          sanitized_worktree="$RUNNER_TEMP/upstream-sync-sanitized"
+          git worktree add --detach "$sanitized_worktree" "$UPSTREAM_SHA"
+          trap 'git worktree remove --force "$sanitized_worktree" || true' EXIT
+          git -C "$sanitized_worktree" rm --force --ignore-unmatch -r -- "${protected_paths[@]}"
+          for path in "${protected_paths[@]}"; do
+            if git -C "$sanitized_worktree" cat-file -e "$recorded_base:$path" 2>/dev/null; then
+              git -C "$sanitized_worktree" checkout "$recorded_base" -- "$path"
+            fi
+          done
+          git -C "$sanitized_worktree" add -A
+          sanitized_tree=$(git -C "$sanitized_worktree" write-tree)
+          sanitized_sha=$(printf 'Exclude GitHub Actions changes from upstream sync\n' | git commit-tree "$sanitized_tree" -p "$UPSTREAM_SHA")
+
           # The recorded base includes upstream commits imported through squash merges.
-          if ! merge_tree_output=$(git merge-tree --write-tree --merge-base "$recorded_base" HEAD "$UPSTREAM_SHA"); then
+          if ! merge_tree_output=$(git merge-tree --write-tree --merge-base "$recorded_base" HEAD "$sanitized_sha"); then
             echo "Merging upstream main into the PR branch failed. Resolve it manually and record the imported upstream SHA in $base_file in the same PR. No PR was created." >&2
             echo "Review: $comparison_url" >&2
             echo "$merge_tree_output" | tee -a "$GITHUB_STEP_SUMMARY" >&2
@@ -167,6 +215,7 @@ jobs:
           {
             echo "ready=true"
             echo "comparison_url=$comparison_url"
+            echo "actions_section=$actions_section"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create or update the review PR
@@ -177,6 +226,7 @@ jobs:
           UPSTREAM_SHA: ${{ steps.candidate.outputs.sha }}
           UPSTREAM_SHORT_SHA: ${{ steps.candidate.outputs.short_sha }}
           COMPARISON_URL: ${{ steps.merge.outputs.comparison_url }}
+          ACTIONS_SECTION: ${{ steps.merge.outputs.actions_section }}
         run: |
           set -euo pipefail
           managed_body="$RUNNER_TEMP/upstream-sync-managed-body.md"
@@ -188,12 +238,14 @@ jobs:
           - Upstream comparison: $COMPARISON_URL
           - Update the recorded base in .upstream-sync-base when manually importing upstream changes.
 
+          $(cat "$ACTIONS_SECTION")
+
           ### QA Plan
 
           - Quality characteristics: security, functional suitability, compatibility.
-          - Test techniques: checklist-based review of the upstream diff, branch and boundary analysis, and the required test CI check.
-          - Primary conditions: no eligible update, an already imported commit, a new or existing sync PR, and a merge conflict.
-          - Out-of-scope risks: GitHub Actions workflow and local action changes are rejected by the sync workflow and require manual import.
+          - Test techniques: checklist-based review of upstream changes, branch and boundary analysis, and the repository CI checks.
+          - Primary conditions: no eligible update, an already imported commit, a new or existing sync PR, preserved protected paths, and conflicts outside those paths.
+          - Out-of-scope risks: excluded GitHub Actions changes are not applied, and upstream code may depend on them; the advanced recorded base means later sync PRs will not list those changes again.
 
           <!-- upstream-sync:end -->
           EOF
@@ -207,15 +259,15 @@ jobs:
                 while ((getline line < replacement) > 0) lines[++count] = line
                 close(replacement)
               }
-              /<!-- upstream-sync:start -->/ {
+              /^<!-- upstream-sync:start -->\r?$/ {
                 for (i = 1; i <= count; i++) print lines[i]
                 replacing = 1
                 next
               }
-              /<!-- upstream-sync:end -->/ { replacing = 0; next }
+              /^<!-- upstream-sync:end -->\r?$/ { replacing = 0; next }
               !replacing { print }
             ' "$RUNNER_TEMP/upstream-sync-existing-body.md" > "$RUNNER_TEMP/upstream-sync-pr-body.md"
-            if ! grep -Fq '<!-- upstream-sync:start -->' "$RUNNER_TEMP/upstream-sync-existing-body.md"; then
+            if ! awk '/^<!-- upstream-sync:start -->\r?$/ { found = 1 } END { exit !found }' "$RUNNER_TEMP/upstream-sync-existing-body.md"; then
               cat "$managed_body" >> "$RUNNER_TEMP/upstream-sync-pr-body.md"
             fi
             gh pr edit "$existing_pr" --title "$title" --body-file "$RUNNER_TEMP/upstream-sync-pr-body.md"
