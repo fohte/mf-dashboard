@@ -259,7 +259,7 @@ jobs:
                 while ((getline line < replacement) > 0) lines[++count] = line
                 close(replacement)
               }
-              /<!-- upstream-sync:start -->/ {
+              /^<!-- upstream-sync:start -->\r?$/ {
                 for (i = 1; i <= count; i++) print lines[i]
                 replacing = 1
                 next
@@ -267,7 +267,7 @@ jobs:
               /^<!-- upstream-sync:end -->\r?$/ { replacing = 0; next }
               !replacing { print }
             ' "$RUNNER_TEMP/upstream-sync-existing-body.md" > "$RUNNER_TEMP/upstream-sync-pr-body.md"
-            if ! grep -Fq '<!-- upstream-sync:start -->' "$RUNNER_TEMP/upstream-sync-existing-body.md"; then
+            if ! awk '/^<!-- upstream-sync:start -->\r?$/ { found = 1 } END { exit !found }' "$RUNNER_TEMP/upstream-sync-existing-body.md"; then
               cat "$managed_body" >> "$RUNNER_TEMP/upstream-sync-pr-body.md"
             fi
             gh pr edit "$existing_pr" --title "$title" --body-file "$RUNNER_TEMP/upstream-sync-pr-body.md"
