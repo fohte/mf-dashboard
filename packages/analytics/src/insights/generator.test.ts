@@ -2,10 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 type AnyMock = (...args: any[]) => any;
 
-const mockGenerateText = vi.fn<AnyMock>();
+const mockStreamText = vi.fn<AnyMock>();
 
 vi.mock("ai", () => ({
-  generateText: (...args: any[]) => mockGenerateText(...args),
+  streamText: (...args: any[]) => mockStreamText(...args),
   Output: {
     object: vi.fn<AnyMock>(({ schema }: any) => ({ type: "object", schema })),
   },
@@ -43,16 +43,17 @@ const validOutput = {
 
 function mockStage1Result(text: string, toolCalls: string[] = []) {
   return {
-    text,
-    steps:
+    text: Promise.resolve(text),
+    steps: Promise.resolve(
       toolCalls.length > 0 ? [{ toolCalls: toolCalls.map((name) => ({ toolName: name })) }] : [],
+    ),
   };
 }
 
 function mockStage2Result(output: any) {
   return {
-    output,
-    steps: [{ toolCalls: [] }],
+    output: Promise.resolve(output),
+    steps: Promise.resolve([{ toolCalls: [] }]),
   };
 }
 
@@ -66,32 +67,32 @@ describe("generateInsights", () => {
   });
 
   it("should call createFinancialTools and createAnalysisTools with db and groupId", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("analysis memo", ["getFinancialMetrics"]))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("analysis memo", ["getFinancialMetrics"]))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
     expect(createFinancialTools).toHaveBeenCalledWith(mockDb, groupId);
     expect(createAnalysisTools).toHaveBeenCalledWith(mockDb, groupId);
   });
 
-  it("should call generateText twice (2-stage)", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("analysis memo"))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+  it("should call streamText twice (2-stage)", async () => {
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("analysis memo"))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
-    expect(mockGenerateText).toHaveBeenCalledTimes(2);
+    expect(mockStreamText).toHaveBeenCalledTimes(2);
   });
 
   it("should pass both dbTools and analysisTools to Stage 1", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
 
-    const stage1Args = mockGenerateText.mock.calls[0][0];
+    const stage1Args = mockStreamText.mock.calls[0][0];
     expect(stage1Args.tools).toEqual({
       dbTool1: {},
       dbTool2: {},
@@ -99,52 +100,53 @@ describe("generateInsights", () => {
       analysisTool2: {},
     });
     expect(stage1Args).toHaveProperty("stopWhen");
+    expect(stage1Args.stopWhen).toEqual({ type: "stepCount", count: 10 });
     expect(stage1Args).toHaveProperty("system");
   });
 
   it("should pass Stage 1 memo in Stage 2 prompt", async () => {
     const memo = "Detailed financial analysis memo content";
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result(memo))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result(memo))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
 
-    const stage2Args = mockGenerateText.mock.calls[1][0];
+    const stage2Args = mockStreamText.mock.calls[1][0];
     expect(stage2Args.prompt).toContain(memo);
   });
 
   it("should not pass tools to Stage 2", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
 
-    const stage2Args = mockGenerateText.mock.calls[1][0];
+    const stage2Args = mockStreamText.mock.calls[1][0];
     expect(stage2Args.tools).toBeUndefined();
   });
 
   it("should pass output schema to Stage 2", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
 
-    const stage2Args = mockGenerateText.mock.calls[1][0];
+    const stage2Args = mockStreamText.mock.calls[1][0];
     expect(stage2Args).toHaveProperty("output");
     expect(stage2Args).toHaveProperty("system");
   });
 
   it("should request concise insights without template labels", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
 
-    const stage2Args = mockGenerateText.mock.calls[1][0];
+    const stage2Args = mockStreamText.mock.calls[1][0];
     expect(stage2Args.system).toContain("最初の1文で、その分野で最も重要な結論");
     expect(stage2Args.system).toContain("見出しやラベルを一切付けず");
     expect(stage2Args.system).toContain("短い語句＋コロン");
@@ -158,13 +160,13 @@ describe("generateInsights", () => {
 
   it("should use JST date context across UTC year boundary", async () => {
     vi.useFakeTimers({ now: new Date("2025-12-31T15:00:00.000Z") });
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
 
-    const stage1Args = mockGenerateText.mock.calls[0][0];
+    const stage1Args = mockStreamText.mock.calls[0][0];
     expect(stage1Args.prompt).toContain("今日は2026-01-01です");
     expect(stage1Args.system).toContain("今日は2026-01-01です");
     expect(stage1Args.system).toContain("当月2026-01");
@@ -173,9 +175,9 @@ describe("generateInsights", () => {
   });
 
   it("should return structured insights from Stage 2 output", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     const result = await generateInsights(mockDb, groupId);
     expect(result).toEqual(validOutput);
@@ -190,9 +192,9 @@ describe("generateInsights", () => {
       balanceInsight: "収支：黒字を維持しています。",
       liabilityInsight: "アクション：追加対応は不要です。",
     };
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(labeledOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(labeledOutput));
 
     const result = await generateInsights(mockDb, groupId);
 
@@ -212,9 +214,9 @@ describe("generateInsights", () => {
       summary: "1月の収支は収入：50万円、支出：30万円です。",
       savingsInsight: "総資産に対する現金と投資の比率は2:3です。",
     };
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(output));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(output));
 
     const result = await generateInsights(mockDb, groupId);
 
@@ -227,9 +229,9 @@ describe("generateInsights", () => {
       ...validOutput,
       summary: "結論：家計は安定しています。\n  要点：支出も横ばいです。",
     };
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(output));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(output));
 
     const result = await generateInsights(mockDb, groupId);
 
@@ -237,9 +239,9 @@ describe("generateInsights", () => {
   });
 
   it("should throw when Stage 2 output is null", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(null));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(null));
 
     await expect(generateInsights(mockDb, groupId)).rejects.toThrow(
       "LLM did not produce structured output",
@@ -247,26 +249,42 @@ describe("generateInsights", () => {
   });
 
   it("should throw when Stage 2 output is undefined", async () => {
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(undefined));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(undefined));
 
     await expect(generateInsights(mockDb, groupId)).rejects.toThrow(
       "LLM did not produce structured output",
     );
   });
 
+  it("should propagate Stage 2 stream errors", async () => {
+    const error = new Error("structured output failed");
+    mockStreamText.mockReturnValueOnce(mockStage1Result("memo")).mockImplementationOnce(() => ({
+      output: Promise.reject(error),
+      steps: Promise.resolve([{ toolCalls: [] }]),
+    }));
+
+    await expect(generateInsights(mockDb, groupId)).rejects.toBe(error);
+  });
+
   it("should log Stage 1 and Stage 2 info", async () => {
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo", ["getFinancialMetrics", "analyzeMoMTrend"]))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce({
+        text: Promise.resolve("memo"),
+        steps: Promise.resolve([
+          { toolCalls: [{ toolName: "getFinancialMetrics" }] },
+          { toolCalls: [{ toolName: "analyzeMoMTrend" }] },
+        ]),
+      })
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
 
     expect(consoleSpy).toHaveBeenCalledWith(
-      "[analytics] Stage 1 - Steps: 1, Tool calls: getFinancialMetrics, analyzeMoMTrend",
+      "[analytics] Stage 1 - Steps: 2, Tool calls: getFinancialMetrics, analyzeMoMTrend",
     );
     expect(consoleSpy).toHaveBeenCalledWith("[analytics] Stage 2 - Steps: 1");
     consoleSpy.mockRestore();
@@ -275,9 +293,9 @@ describe("generateInsights", () => {
   it("should log 'none' when Stage 1 has no tool calls", async () => {
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
-    mockGenerateText
-      .mockResolvedValueOnce(mockStage1Result("memo"))
-      .mockResolvedValueOnce(mockStage2Result(validOutput));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockReturnValueOnce(mockStage2Result(validOutput));
 
     await generateInsights(mockDb, groupId);
 

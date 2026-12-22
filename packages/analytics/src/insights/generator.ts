@@ -4,7 +4,7 @@ import {
   shiftYearMonthKey,
 } from "@mf-dashboard/date-utils";
 import type { Db } from "@mf-dashboard/db";
-import { generateText, Output, stepCountIs } from "ai";
+import { Output, stepCountIs, streamText } from "ai";
 import { z } from "zod";
 import { getModel } from "../config.js";
 import type { AnalyticsInsights } from "../types.js";
@@ -189,7 +189,7 @@ export async function generateInsights(db: Db, groupId: string): Promise<Analyti
     .replaceAll("${previousMonth}", previousMonth);
 
   // Stage 1: Data collection + analysis memo
-  const stage1 = await generateText({
+  const stage1 = streamText({
     model: getModel(),
     tools: allTools,
     stopWhen: stepCountIs(10),
@@ -197,33 +197,33 @@ export async function generateInsights(db: Db, groupId: string): Promise<Analyti
     prompt: `今日は${today}です。財務データを収集・分析し、詳細な分析メモを作成してください。`,
   });
 
-  const stage1ToolCalls = stage1.steps.flatMap((step) => step.toolCalls.map((tc) => tc.toolName));
+  const [analysisMemo, stage1Steps] = await Promise.all([stage1.text, stage1.steps]);
+  const stage1ToolCalls = stage1Steps.flatMap((step) => step.toolCalls.map((tc) => tc.toolName));
   console.log(
-    `[analytics] Stage 1 - Steps: ${stage1.steps.length}, Tool calls: ${stage1ToolCalls.length > 0 ? stage1ToolCalls.join(", ") : "none"}`,
+    `[analytics] Stage 1 - Steps: ${stage1Steps.length}, Tool calls: ${stage1ToolCalls.length > 0 ? stage1ToolCalls.join(", ") : "none"}`,
   );
 
-  const analysisMemo = stage1.text;
-
   // Stage 2: Structured insight generation from memo
-  const stage2 = await generateText({
+  const stage2 = streamText({
     model: getModel(),
     output: Output.object({ schema: insightsSchema }),
     system: STAGE2_SYSTEM_PROMPT,
     prompt: `以下の分析メモを元に、各分野のインサイトを生成してください。\n\n${analysisMemo}`,
   });
 
-  console.log(`[analytics] Stage 2 - Steps: ${stage2.steps.length}`);
+  const [stage2Output, stage2Steps] = await Promise.all([stage2.output, stage2.steps]);
+  console.log(`[analytics] Stage 2 - Steps: ${stage2Steps.length}`);
 
-  if (!stage2.output) {
+  if (!stage2Output) {
     throw new Error("LLM did not produce structured output");
   }
 
   return {
-    summary: normalizeInsight(stage2.output.summary),
-    savingsInsight: normalizeInsight(stage2.output.savingsInsight),
-    investmentInsight: normalizeInsight(stage2.output.investmentInsight),
-    spendingInsight: normalizeInsight(stage2.output.spendingInsight),
-    balanceInsight: normalizeInsight(stage2.output.balanceInsight),
-    liabilityInsight: normalizeInsight(stage2.output.liabilityInsight),
+    summary: normalizeInsight(stage2Output.summary),
+    savingsInsight: normalizeInsight(stage2Output.savingsInsight),
+    investmentInsight: normalizeInsight(stage2Output.investmentInsight),
+    spendingInsight: normalizeInsight(stage2Output.spendingInsight),
+    balanceInsight: normalizeInsight(stage2Output.balanceInsight),
+    liabilityInsight: normalizeInsight(stage2Output.liabilityInsight),
   };
 }
