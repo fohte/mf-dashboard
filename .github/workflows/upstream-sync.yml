@@ -1,0 +1,224 @@
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UPSTREAM_BRANCH: upstream-sync
+    steps:
+      - name: Federate GitHub token via octo-sts
+        id: octo-sts
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: ${{ github.repository }}
+          identity: ${{ github.event.repository.name }}-upstream-sync
+          domain: octo-sts.fohte.net
+
+      - name: Check out fork main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.octo-sts.outputs.token }}
+
+      - name: Fetch upstream main
+        run: git remote add upstream https://github.com/hiroppy/mf-dashboard.git && git fetch upstream main
+
+      - name: Select the latest eligible upstream commit
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u --date='7 days ago' +'%Y-%m-%dT%H:%M:%SZ')
+          activities=$(gh api --paginate --slurp \
+            'repos/hiroppy/mf-dashboard/activity?ref=refs/heads/main&direction=desc&time_period=year&per_page=100' | jq 'add')
+          sha=$(jq -r --arg cutoff "$cutoff" '
+            [ .[]
+              | select(
+                  .ref == "refs/heads/main"
+                  and (.activity_type == "push" or .activity_type == "force_push" or .activity_type == "pr_merge" or .activity_type == "merge_queue_merge")
+                  and .timestamp <= $cutoff
+                )
+              | .after
+            ] | .[0] // empty
+          ' <<< "$activities")
+
+          if [ -z "$sha" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No upstream main activity meets the 7-day eligibility criteria."
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$sha" upstream/main; then
+            echo "The selected upstream activity is no longer on upstream main." >&2
+            exit 1
+          fi
+
+          {
+            echo "found=true"
+            echo "sha=$sha"
+            echo "short_sha=${sha:0:12}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Merge eligible upstream commit into the PR branch
+        id: merge
+        if: steps.candidate.outputs.found == 'true'
+        env:
+          UPSTREAM_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          base_file=.upstream-sync-base
+          git fetch origin main
+          if ! recorded_base=$(git show "origin/main:$base_file"); then
+            echo "The recorded upstream base file $base_file is missing from fork main. Add the manually imported upstream SHA to it in the same PR before retrying." >&2
+            exit 1
+          fi
+          recorded_base=$(printf '%s' "$recorded_base" | tr -d '\r\n')
+          if ! [[ "$recorded_base" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$recorded_base^{commit}"; then
+            echo "The recorded upstream base in $base_file is invalid. Reconcile it with the manually imported upstream SHA in the same PR before retrying." >&2
+            exit 1
+          fi
+
+          comparison_url="https://github.com/hiroppy/mf-dashboard/compare/$recorded_base...$UPSTREAM_SHA"
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" "$recorded_base"; then
+            echo "Fork main already records this upstream commit or a newer one."
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$recorded_base" "$UPSTREAM_SHA"; then
+            echo "Upstream history no longer contains the recorded base in $base_file. Reconcile it with the manually imported upstream SHA in the same PR before retrying." >&2
+            echo "Compare: $comparison_url" >&2
+            exit 1
+          fi
+
+          action_changes=$(git diff --name-only "$recorded_base" "$UPSTREAM_SHA" -- .github/workflows .github/actions)
+          if [ -n "$action_changes" ]; then
+            {
+              echo "Upstream changes GitHub Actions files that require manual import. No branch was pushed and no PR was created."
+              echo "Review: $comparison_url"
+              echo "Record the manually imported upstream SHA in $base_file in the same PR."
+              echo
+              echo "$action_changes"
+            } | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch_ref="refs/heads/$UPSTREAM_BRANCH"
+          branch_sha=$(git ls-remote --heads origin "$branch_ref" | awk 'NR == 1 { print $1 }')
+          if [ -n "$branch_sha" ]; then
+            git fetch origin "$branch_ref"
+            if [ "$(git rev-parse FETCH_HEAD)" != "$branch_sha" ]; then
+              echo "The sync PR branch changed while it was being fetched. Retry the workflow." >&2
+              exit 1
+            fi
+
+            bot_email='41898282+github-actions[bot]@users.noreply.github.com'
+            branch_author=$(git show -s --format='%ae' "$branch_sha")
+            branch_committer=$(git show -s --format='%ce' "$branch_sha")
+            branch_message=$(git show -s --format='%B' "$branch_sha")
+            if [ "$branch_author" != "$bot_email" ] \
+              || [ "$branch_committer" != "$bot_email" ] \
+              || ! grep -Fxq "Upstream-Sync-Workflow: $UPSTREAM_BRANCH" <<< "$branch_message"; then
+              echo "The sync PR branch contains a commit not created by this workflow. No branch was pushed and no PR was created." >&2
+              echo "Preserve any manual commits in fork main, delete the sync PR branch, and retry. Review: $comparison_url" >&2
+              exit 1
+            fi
+          fi
+
+          git switch --create "$UPSTREAM_BRANCH" origin/main
+
+          # The recorded base includes upstream commits imported through squash merges.
+          if ! merge_tree_output=$(git merge-tree --write-tree --merge-base "$recorded_base" HEAD "$UPSTREAM_SHA"); then
+            echo "Merging upstream main into the PR branch failed. Resolve it manually and record the imported upstream SHA in $base_file in the same PR. No PR was created." >&2
+            echo "Review: $comparison_url" >&2
+            echo "$merge_tree_output" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+          merge_tree=${merge_tree_output%%$'\n'*}
+          git read-tree --reset -u "$merge_tree"
+          printf '%s\n' "$UPSTREAM_SHA" > "$base_file"
+          git add "$base_file"
+          tree=$(git write-tree)
+          sync_commit=$(printf 'Merge upstream main through %.12s\n\nUpstream-Sync-Workflow: %s\n' "$UPSTREAM_SHA" "$UPSTREAM_BRANCH" | git commit-tree "$tree" -p HEAD)
+          sync_tree=$(git rev-parse "$sync_commit^{tree}")
+          if [ -n "$branch_sha" ]; then
+            branch_tree=$(git rev-parse "$branch_sha^{tree}")
+            if [ "$branch_tree" != "$sync_tree" ]; then
+              git push --force-with-lease="$branch_ref:$branch_sha" origin "$sync_commit:$branch_ref"
+            fi
+          else
+            git push origin "$sync_commit:$branch_ref"
+          fi
+
+          {
+            echo "ready=true"
+            echo "comparison_url=$comparison_url"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create or update the review PR
+        if: steps.merge.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
+          GH_REPO: ${{ github.repository }}
+          UPSTREAM_SHA: ${{ steps.candidate.outputs.sha }}
+          UPSTREAM_SHORT_SHA: ${{ steps.candidate.outputs.short_sha }}
+          COMPARISON_URL: ${{ steps.merge.outputs.comparison_url }}
+        run: |
+          set -euo pipefail
+          managed_body="$RUNNER_TEMP/upstream-sync-managed-body.md"
+          cat > "$managed_body" <<EOF
+          <!-- upstream-sync:start -->
+          This PR proposes the latest upstream main commit that has remained on upstream main for at least 7 days.
+
+          - Upstream commit: $UPSTREAM_SHA
+          - Upstream comparison: $COMPARISON_URL
+          - Update the recorded base in .upstream-sync-base when manually importing upstream changes.
+
+          ### QA Plan
+
+          - Quality characteristics: security, functional suitability, compatibility.
+          - Test techniques: checklist-based review of the upstream diff, branch and boundary analysis, and the required test CI check.
+          - Primary conditions: no eligible update, an already imported commit, a new or existing sync PR, and a merge conflict.
+          - Out-of-scope risks: GitHub Actions workflow and local action changes are rejected by the sync workflow and require manual import.
+
+          <!-- upstream-sync:end -->
+          EOF
+
+          title="Merge upstream main through $UPSTREAM_SHORT_SHA"
+          existing_pr=$(gh pr list --head "$UPSTREAM_BRANCH" --base main --state open --json url,isCrossRepository --jq 'map(select(.isCrossRepository == false)) | .[0].url // empty')
+          if [ -n "$existing_pr" ]; then
+            gh pr view "$existing_pr" --json body --jq '.body // ""' > "$RUNNER_TEMP/upstream-sync-existing-body.md"
+            awk -v replacement="$managed_body" '
+              BEGIN {
+                while ((getline line < replacement) > 0) lines[++count] = line
+                close(replacement)
+              }
+              /<!-- upstream-sync:start -->/ {
+                for (i = 1; i <= count; i++) print lines[i]
+                replacing = 1
+                next
+              }
+              /<!-- upstream-sync:end -->/ { replacing = 0; next }
+              !replacing { print }
+            ' "$RUNNER_TEMP/upstream-sync-existing-body.md" > "$RUNNER_TEMP/upstream-sync-pr-body.md"
+            if ! grep -Fq '<!-- upstream-sync:start -->' "$RUNNER_TEMP/upstream-sync-existing-body.md"; then
+              cat "$managed_body" >> "$RUNNER_TEMP/upstream-sync-pr-body.md"
+            fi
+            gh pr edit "$existing_pr" --title "$title" --body-file "$RUNNER_TEMP/upstream-sync-pr-body.md"
+          else
+            gh pr create --base main --head "$UPSTREAM_BRANCH" --title "$title" --body-file "$managed_body"
+          fi
