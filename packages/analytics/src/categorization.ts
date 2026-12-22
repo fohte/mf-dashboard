@@ -1,4 +1,4 @@
-import { generateText, Output } from "ai";
+import { Output, streamText } from "ai";
 import { z } from "zod";
 import { getModel, isLLMEnabled } from "./config.js";
 
@@ -59,7 +59,8 @@ export async function generateCategoryDecisionWithLLM(options: {
     2,
   );
 
-  const result = await generateText({
+  const streamErrors: unknown[] = [];
+  const result = streamText({
     model: getModel(),
     output: Output.object({ schema: categoryDecisionSchema }),
     system:
@@ -71,12 +72,18 @@ ${categorizationData}
 END_UNTRUSTED_JSON
 
 confidenceは0から1の数値で、候補に強く一致するときだけ高くしてください。`,
+    onError: ({ error }) => streamErrors.push(error),
   });
 
-  if (!result.output) return null;
+  const [outputResult] = await Promise.allSettled([result.output]);
+  if (streamErrors.length > 0) throw streamErrors[0];
+  if (outputResult.status === "rejected") throw outputResult.reason;
+
+  const output = outputResult.value;
+  if (!output) return null;
 
   return {
     source: "llm",
-    ...result.output,
+    ...output,
   };
 }
