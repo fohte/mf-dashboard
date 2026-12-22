@@ -45,8 +45,7 @@ jobs:
           set -euo pipefail
           cutoff=$(date -u --date='7 days ago' +'%Y-%m-%dT%H:%M:%SZ')
           activities=$(gh api --paginate --slurp \
-            'repos/hiroppy/mf-dashboard/activity?ref=refs/heads/main&time_period=year&per_page=100' \
-            --jq 'add')
+            'repos/hiroppy/mf-dashboard/activity?ref=refs/heads/main&direction=desc&time_period=year&per_page=100' | jq 'add')
           sha=$(jq -r --arg cutoff "$cutoff" '
             [ .[]
               | select(
@@ -82,43 +81,38 @@ jobs:
         id: merge
         if: steps.candidate.outputs.found == 'true'
         env:
-          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
-          REPOSITORY_OWNER: ${{ github.repository_owner }}
           UPSTREAM_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
           set -euo pipefail
+          base_file=.upstream-sync-base
           git fetch origin main
-          merged_prs=$(gh pr list --base main --head "$REPOSITORY_OWNER:$UPSTREAM_BRANCH" --state closed --limit 100 --json body,mergedAt)
-          last_merged_sha=$(jq -r '
-            [ .[]
-              | select(.mergedAt != null)
-              | {
-                  mergedAt,
-                  sha: (try ((.body // "") | capture("<!-- upstream-sync:sha=([0-9a-f]{40}) -->").captures[0].string) catch null)
-                }
-              | select(.sha != null)
-            ] | sort_by(.mergedAt) | last | .sha // empty
-          ' <<< "$merged_prs")
-
-          if git merge-base --is-ancestor "$UPSTREAM_SHA" origin/main; then
-            echo "Fork main already contains the selected upstream commit."
-            exit 0
+          if ! recorded_base=$(git show "origin/main:$base_file"); then
+            echo "The recorded upstream base file $base_file is missing from fork main. Add the manually imported upstream SHA to it in the same PR before retrying." >&2
+            exit 1
           fi
-          if [ -n "$last_merged_sha" ] && git merge-base --is-ancestor "$UPSTREAM_SHA" "$last_merged_sha"; then
-            echo "A merged upstream sync PR already contains the selected commit."
-            exit 0
+          recorded_base=$(printf '%s' "$recorded_base" | tr -d '\r\n')
+          if ! [[ "$recorded_base" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$recorded_base^{commit}"; then
+            echo "The recorded upstream base in $base_file is invalid. Reconcile it with the manually imported upstream SHA in the same PR before retrying." >&2
+            exit 1
           fi
 
-          comparison_base=$(git merge-base origin/main upstream/main)
-          if [ -n "$last_merged_sha" ] && git merge-base --is-ancestor "$last_merged_sha" "$UPSTREAM_SHA"; then
-            comparison_base=$last_merged_sha
+          comparison_url="https://github.com/hiroppy/mf-dashboard/compare/$recorded_base...$UPSTREAM_SHA"
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" "$recorded_base"; then
+            echo "Fork main already records this upstream commit or a newer one."
+            exit 0
           fi
-          compare_url="https://github.com/hiroppy/mf-dashboard/compare/$comparison_base...$UPSTREAM_SHA"
-          action_changes=$(git diff --name-only "$comparison_base" "$UPSTREAM_SHA" -- .github/workflows .github/actions)
+          if ! git merge-base --is-ancestor "$recorded_base" "$UPSTREAM_SHA"; then
+            echo "Upstream history no longer contains the recorded base in $base_file. Reconcile it with the manually imported upstream SHA in the same PR before retrying." >&2
+            echo "Compare: $comparison_url" >&2
+            exit 1
+          fi
+
+          action_changes=$(git diff --name-only "$recorded_base" "$UPSTREAM_SHA" -- .github/workflows .github/actions)
           if [ -n "$action_changes" ]; then
             {
               echo "Upstream changes GitHub Actions files that require manual import. No branch was pushed and no PR was created."
-              echo "Compare: $compare_url"
+              echo "Review: $comparison_url"
+              echo "Record the manually imported upstream SHA in $base_file in the same PR."
               echo
               echo "$action_changes"
             } | tee -a "$GITHUB_STEP_SUMMARY" >&2
@@ -129,25 +123,47 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git show-ref --verify --quiet "refs/remotes/origin/$UPSTREAM_BRANCH"; then
             git switch --create "$UPSTREAM_BRANCH" "origin/$UPSTREAM_BRANCH"
-            git merge --no-edit origin/main
+            if ! git merge --no-edit origin/main; then
+              git merge --abort
+              echo "Merging fork main into the PR branch failed. Resolve it manually and record the imported upstream SHA in $base_file in the same PR." >&2
+              echo "Review: $comparison_url" >&2
+              exit 1
+            fi
           else
             git switch --create "$UPSTREAM_BRANCH" origin/main
           fi
 
-          if ! git merge --no-ff --no-edit "$UPSTREAM_SHA"; then
-            git merge --abort
-            echo "Merging upstream main into the PR branch failed." >&2
-            exit 1
+          branch_base=$(tr -d '\r\n' < "$base_file")
+          if [ "$branch_base" = "$UPSTREAM_SHA" ]; then
+            {
+              echo "ready=true"
+              echo "comparison_base=$recorded_base"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
+          if ! merge_tree_output=$(git merge-tree --write-tree --merge-base "$recorded_base" HEAD "$UPSTREAM_SHA"); then
+            echo "Merging upstream main into the PR branch failed. Resolve it manually and record the imported upstream SHA in $base_file in the same PR. No PR was created." >&2
+            echo "Review: $comparison_url" >&2
+            echo "$merge_tree_output" | tee -a "$GITHUB_STEP_SUMMARY" >&2
+            exit 1
+          fi
+          merge_tree=${merge_tree_output%%$'\n'*}
+          git read-tree --reset -u "$merge_tree"
+          printf '%s\n' "$UPSTREAM_SHA" > "$base_file"
+          git add "$base_file"
+          tree=$(git write-tree)
+          sync_commit=$(printf 'Merge upstream main through %.12s\n' "$UPSTREAM_SHA" | git commit-tree "$tree" -p HEAD -p "$UPSTREAM_SHA")
+          git reset --hard "$sync_commit"
           git push origin "HEAD:refs/heads/$UPSTREAM_BRANCH"
+
           {
-            echo "pushed=true"
-            echo "comparison_base=$comparison_base"
+            echo "ready=true"
+            echo "comparison_base=$recorded_base"
           } >> "$GITHUB_OUTPUT"
 
       - name: Create or update the review PR
-        if: steps.merge.outputs.pushed == 'true'
+        if: steps.merge.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
           REPOSITORY_OWNER: ${{ github.repository_owner }}
@@ -164,6 +180,7 @@ jobs:
 
           - Upstream commit: $UPSTREAM_SHA
           - Upstream comparison: $compare_url
+          - Update the recorded base in .upstream-sync-base when manually importing upstream changes.
 
           ### QA Plan
 
@@ -172,12 +189,11 @@ jobs:
           - Primary conditions: no eligible update, an already imported commit, a new or existing sync PR, and a merge conflict.
           - Out-of-scope risks: GitHub Actions workflow and local action changes are rejected by the sync workflow and require manual import.
 
-          <!-- upstream-sync:sha=$UPSTREAM_SHA -->
           <!-- upstream-sync:end -->
           EOF
 
           title="Merge upstream main through $UPSTREAM_SHORT_SHA"
-          existing_pr=$(gh pr list --head "$REPOSITORY_OWNER:$UPSTREAM_BRANCH" --base main --state open --json url --jq '.[0].url // empty')
+          existing_pr=$(gh pr list --head "$UPSTREAM_BRANCH" --base main --state open --json url,isCrossRepository --jq 'map(select(.isCrossRepository == false)) | .[0].url // empty')
           if [ -n "$existing_pr" ]; then
             gh pr view "$existing_pr" --json body --jq '.body // ""' > "$RUNNER_TEMP/upstream-sync-existing-body.md"
             awk -v replacement="$managed_body" '
