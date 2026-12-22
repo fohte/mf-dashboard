@@ -19,8 +19,8 @@ import {
 } from "./shared";
 import type { GroupMonthlyData } from "./transactions";
 
-export const MAX_DAILY_ASSET_NOISE = 15_000;
-export const ASSET_HISTORY_FLOOR_RATIO = 0.4;
+const MAX_DAILY_ASSET_NOISE = 15_000;
+const ASSET_HISTORY_FLOOR_RATIO = 0.4;
 
 export function fitCategoriesWithinTotal(total: number, amounts: number[]): number[] {
   const sum = amounts.reduce((value, amount) => value + amount, 0);

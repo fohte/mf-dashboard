@@ -28,6 +28,10 @@ describe("scaleMonthlyAssetChanges", () => {
     expect(scaleMonthlyAssetChanges(100, [80, 20], 0.4)).toEqual([48, 12]);
   });
 
+  test("scales by the largest intermediate drawdown, not the net change", () => {
+    expect(scaleMonthlyAssetChanges(100, [-50, 80], 0.4)).toEqual([-37.5, 60]);
+  });
+
   test("preserves the shape of increases and decreases", () => {
     expect(scaleMonthlyAssetChanges(100, [60, -20, 80], 0.4)).toEqual([30, -10, 40]);
   });

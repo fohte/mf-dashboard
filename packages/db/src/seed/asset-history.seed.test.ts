@@ -8,11 +8,7 @@ import {
   buildAccountCategoryMap,
   getGroupsForAccount as getGroupsForAccountByCategory,
 } from "./accounts";
-import {
-  seedAssetHistory,
-  ASSET_HISTORY_FLOOR_RATIO,
-  MAX_DAILY_ASSET_NOISE,
-} from "./asset-history";
+import { seedAssetHistory } from "./asset-history";
 import { calcGroupTotals } from "./holdings";
 import { createRandInt, createRng, forEachMonth, monthStr, type MonthRange } from "./shared";
 import type { GroupMonthlyData } from "./transactions";
@@ -77,7 +73,7 @@ describe("seedAssetHistory", () => {
     if (db) closeTestDb(db);
   });
 
-  test("keeps every total above the noise-adjusted floor and avoids zero whole-group deposits", async () => {
+  test("keeps every total above the noise-adjusted floor", async () => {
     const history = await db.select().from(schema.assetHistory).all();
 
     for (const groupId of ALL_GROUP_IDS) {
@@ -86,12 +82,18 @@ describe("seedAssetHistory", () => {
       const minimumTotal = Math.min(...groupHistory.map(({ totalAssets }) => totalAssets));
 
       expect(latestTotal).toBeDefined();
-      expect(groupHistory.every(({ totalAssets }) => Number.isInteger(totalAssets))).toBe(true);
-      expect(minimumTotal).toBeGreaterThanOrEqual(
-        Math.floor(latestTotal! * ASSET_HISTORY_FLOOR_RATIO - MAX_DAILY_ASSET_NOISE),
-      );
+      expect(minimumTotal).toBeGreaterThanOrEqual(Math.floor(latestTotal! * 0.4 - 15_000));
+      expect(minimumTotal).toBeGreaterThan(0);
     }
+  });
 
+  test("stores daily totals as whole yen amounts", async () => {
+    const history = await db.select().from(schema.assetHistory).all();
+
+    expect(history.every(({ totalAssets }) => Number.isInteger(totalAssets))).toBe(true);
+  });
+
+  test("keeps whole-group deposits above zero", async () => {
     const zeroWholeGroupDeposits = await db
       .select({ id: schema.assetHistoryCategories.id })
       .from(schema.assetHistoryCategories)
