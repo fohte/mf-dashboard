@@ -73,6 +73,17 @@ describe("seedAssetHistory", () => {
     if (db) closeTestDb(db);
   });
 
+  test("keeps every group total positive", async () => {
+    const history = await db.select().from(schema.assetHistory).all();
+
+    for (const groupId of ALL_GROUP_IDS) {
+      const groupHistory = history.filter(({ groupId: id }) => id === groupId);
+
+      expect(groupHistory.length).toBeGreaterThan(0);
+      expect(Math.min(...groupHistory.map(({ totalAssets }) => totalAssets))).toBeGreaterThan(0);
+    }
+  });
+
   test("stores daily totals as whole yen amounts", async () => {
     const history = await db.select().from(schema.assetHistory).all();
 

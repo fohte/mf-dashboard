@@ -25,8 +25,9 @@ export interface CategoryAmountEntry {
 }
 
 /**
- * Scale historical monthly asset values so they stay at or above `minFloor`
- * while keeping `latestMonth` pinned to `finalAssets`.
+ * Ensure historical values are raised to the effective floor when any value is below it.
+ * The effective floor is `min(minFloor, max(0, finalAssets))`; otherwise values are returned unchanged.
+ * Callers must set the last month to `finalAssets` before calling this function.
  */
 export function scaleMonthlyAssetsToFloor(
   monthlyAssets: Record<string, number>,
@@ -66,9 +67,9 @@ export function scaleMonthlyAssetsToFloor(
 }
 
 /**
- * Adjust category amounts so their sum equals `total` (>= 0).
- * Any remaining amount goes into `residualCategoryName`; if `nonResidual`
- * already exceeds `total`, entries are proportionally scaled down to fit.
+ * Fit category amounts to a non-negative `total`, assigning any remainder to `residualCategoryName`.
+ * Negative amounts count as zero; non-residual amounts are scaled when their sum exceeds the total.
+ * Zero amounts are omitted except for the residual when `alwaysIncludeResidual` is true.
  */
 export function fitCategoriesToTotal(
   total: number,
