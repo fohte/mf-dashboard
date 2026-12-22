@@ -19,6 +19,25 @@ import {
 } from "./shared";
 import type { GroupMonthlyData } from "./transactions";
 
+export function fitCategoriesWithinTotal(total: number, amounts: number[]): number[] {
+  const sum = amounts.reduce((value, amount) => value + amount, 0);
+  if (sum <= total) return amounts;
+  if (total === 0 || sum === 0) return amounts.map(() => 0);
+
+  const scaled = amounts.map((amount) => (amount * total) / sum);
+  const fitted = scaled.map(Math.floor);
+  const remainder = total - fitted.reduce((value, amount) => value + amount, 0);
+  const largestRemainders = scaled
+    .map((amount, index) => ({ index, remainder: amount - fitted[index]! }))
+    .sort((a, b) => b.remainder - a.remainder);
+
+  for (const { index } of largestRemainders.slice(0, remainder)) {
+    fitted[index]! += 1;
+  }
+
+  return fitted;
+}
+
 interface SeedAssetHistoryInput {
   db: SeedDb;
   range: MonthRange;
@@ -82,9 +101,12 @@ export async function seedAssetHistory({
       const ms = monthStr(y, m);
       const isLastMonth = idx === monthKeys.length - 1;
       const maxDay = isLastMonth ? Number(asOfDate.slice(-2)) : daysInMonth(y, m);
-      const startAsset = monthlyAssets[ms];
+      const startAsset = Math.max(0, monthlyAssets[ms] ?? 0);
       const nextMs = monthKeys[idx + 1];
-      const endAsset = isLastMonth ? finalAssets : nextMs ? monthlyAssets[nextMs] : finalAssets;
+      const endAsset = Math.max(
+        0,
+        isLastMonth ? finalAssets : nextMs ? (monthlyAssets[nextMs] ?? 0) : finalAssets,
+      );
 
       for (let d = 1; d <= maxDay; d++) {
         const isFirstDay = d === 1;
@@ -98,7 +120,7 @@ export async function seedAssetHistory({
           const frac = (d - 1) / maxDay;
           const base = startAsset + (endAsset - startAsset) * frac;
           const noise = randInt(-15000, 15000);
-          const total = Math.round(base + noise);
+          const total = Math.max(0, Math.round(base + noise));
           data.push({ date: dateStr(y, m, d), total });
         }
       }
@@ -249,13 +271,15 @@ export async function seedAssetHistory({
             prepaid = finalPrepaid;
             deposit = finalDeposit;
           } else {
-            fund = categoryAmount(i, finalFund, fundStartDay);
-            stock = stockAmount(i);
-            pension = categoryAmount(i, finalPension, pensionStartDay);
-            crypto = categoryAmount(i, finalCrypto, cryptoStartDay);
-            point = categoryAmount(i, finalPoint, pointStartDay);
-            prepaid = categoryAmount(i, finalPrepaid, pointStartDay);
-            deposit = Math.max(0, total - fund - stock - pension - crypto - point - prepaid);
+            [fund, stock, pension, crypto, point, prepaid] = fitCategoriesWithinTotal(total, [
+              categoryAmount(i, finalFund, fundStartDay),
+              stockAmount(i),
+              categoryAmount(i, finalPension, pensionStartDay),
+              categoryAmount(i, finalCrypto, cryptoStartDay),
+              categoryAmount(i, finalPoint, pointStartDay),
+              categoryAmount(i, finalPrepaid, pointStartDay),
+            ]);
+            deposit = total - fund - stock - pension - crypto - point - prepaid;
           }
 
           await insertCategory("預金・現金", deposit);
@@ -276,12 +300,14 @@ export async function seedAssetHistory({
             pension = finalPension;
             crypto = finalCrypto;
           } else {
-            stock = stockAmount(i);
-            pension = categoryAmount(i, finalPension, pensionStartDay);
-            crypto = categoryAmount(i, finalCrypto, cryptoStartDay);
+            [stock, pension, crypto] = fitCategoriesWithinTotal(total, [
+              stockAmount(i),
+              categoryAmount(i, finalPension, pensionStartDay),
+              categoryAmount(i, finalCrypto, cryptoStartDay),
+            ]);
             // Keep the category breakdown consistent with the generated group total.
             // Investment trusts are the largest category and absorb daily fluctuations.
-            fund = Math.max(0, total - stock - pension - crypto);
+            fund = total - stock - pension - crypto;
           }
 
           if (fund > 0) await insertCategory("投資信託", fund);
@@ -297,9 +323,11 @@ export async function seedAssetHistory({
             prepaid = livingFinalPrepaid;
             point = livingFinalPoint;
           } else {
-            prepaid = categoryAmount(i, livingFinalPrepaid, pointStartDay);
-            point = categoryAmount(i, livingFinalPoint, pointStartDay);
-            deposit = Math.max(0, total - prepaid - point);
+            [prepaid, point] = fitCategoriesWithinTotal(total, [
+              categoryAmount(i, livingFinalPrepaid, pointStartDay),
+              categoryAmount(i, livingFinalPoint, pointStartDay),
+            ]);
+            deposit = total - prepaid - point;
           }
 
           await insertCategory("預金・現金", deposit);

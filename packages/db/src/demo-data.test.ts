@@ -404,6 +404,16 @@ describe.skipIf(!demoDbExists)("demo.db 整合性テスト", () => {
       expect(mismatches).toHaveLength(0);
     });
 
+    test("資産履歴の総額とカテゴリは負にならない", async () => {
+      expect(
+        await findRows(`
+        SELECT id FROM asset_history WHERE total_assets < 0
+        UNION ALL
+        SELECT asset_history_id FROM asset_history_categories WHERE amount < 0
+      `),
+      ).toHaveLength(0);
+    });
+
     test("資産履歴のchangeが同じグループの前日差分と一致する", async () => {
       const result = await client.execute(`
         SELECT id
