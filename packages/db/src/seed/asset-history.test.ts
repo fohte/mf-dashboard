@@ -2,8 +2,9 @@ import { describe, expect, test } from "vitest";
 import { fitCategoriesWithinTotal } from "./asset-history";
 
 describe("fitCategoriesWithinTotal", () => {
-  test("keeps category amounts unchanged when they fit within the total", () => {
+  test("keeps category amounts unchanged when their sum is below or equal to the total", () => {
     expect(fitCategoriesWithinTotal(20, [4, 5])).toEqual([4, 5]);
+    expect(fitCategoriesWithinTotal(9, [4, 5])).toEqual([4, 5]);
   });
 
   test("scales overflowing categories to the total without losing units", () => {
