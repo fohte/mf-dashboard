@@ -1,4 +1,4 @@
-import { simulateReadableStream, tool } from "ai";
+import { NoObjectGeneratedError, simulateReadableStream, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
@@ -60,6 +60,30 @@ describe("streamText provider errors", () => {
 
     await expect(generateCategoryDecisionWithLLM({ transaction, candidates })).rejects.toBe(error);
     expect(consoleError).not.toHaveBeenCalled();
+  });
+
+  test("category generation propagates structured output validation failures", async () => {
+    const usage = {
+      inputTokens: { total: 3, noCache: 3, cacheRead: undefined, cacheWrite: undefined },
+      outputTokens: { total: 1, text: 1, reasoning: undefined },
+    };
+    mockState.model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: "stream-start", warnings: [] },
+            { type: "text-start", id: "text-a" },
+            { type: "text-delta", id: "text-a", delta: "{}" },
+            { type: "text-end", id: "text-a" },
+            { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+          ],
+        }),
+      }),
+    });
+
+    await expect(
+      generateCategoryDecisionWithLLM({ transaction, candidates }),
+    ).rejects.toBeInstanceOf(NoObjectGeneratedError);
   });
 
   test("insight generation propagates a stage 1 provider error", async () => {

@@ -117,7 +117,7 @@ describe("generateCategoryDecisionWithLLM", () => {
     });
   });
 
-  test("streamTextの構造化出力エラーを呼び出し元へ伝える", async () => {
+  test("streamTextのエラーを呼び出し元へ伝える", async () => {
     const error = new Error("structured output failed");
     vi.mocked(streamText).mockImplementationOnce((options) => {
       options.onError?.({ error });
