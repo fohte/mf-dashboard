@@ -130,10 +130,11 @@ jobs:
             branch_author=$(git show -s --format='%ae' "$branch_sha")
             branch_committer=$(git show -s --format='%ce' "$branch_sha")
             branch_message=$(git show -s --format='%B' "$branch_sha")
-            if { [ "$branch_author" != "$bot_email" ] || [ "$branch_committer" != "$bot_email" ]; } \
-              && ! grep -Fxq "Upstream-Sync-Workflow: $UPSTREAM_BRANCH" <<< "$branch_message"; then
+            if [ "$branch_author" != "$bot_email" ] \
+              || [ "$branch_committer" != "$bot_email" ] \
+              || ! grep -Fxq "Upstream-Sync-Workflow: $UPSTREAM_BRANCH" <<< "$branch_message"; then
               echo "The sync PR branch contains a commit not created by this workflow. No branch was pushed and no PR was created." >&2
-              echo "Preserve manual commits in fork main before retrying. Review: $comparison_url" >&2
+              echo "Preserve any manual commits in fork main, delete the sync PR branch, and retry. Review: $comparison_url" >&2
               exit 1
             fi
           fi
