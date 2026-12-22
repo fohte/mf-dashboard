@@ -404,10 +404,10 @@ describe.skipIf(!demoDbExists)("demo.db 整合性テスト", () => {
       expect(mismatches).toHaveLength(0);
     });
 
-    test("資産履歴の総額とカテゴリは負にならない", async () => {
+    test("資産履歴の総額は正で、カテゴリは負にならない", async () => {
       expect(
         await findRows(`
-        SELECT id FROM asset_history WHERE total_assets < 0
+        SELECT id FROM asset_history WHERE total_assets <= 0
         UNION ALL
         SELECT asset_history_id FROM asset_history_categories WHERE amount < 0
       `),

@@ -19,6 +19,9 @@ import {
 } from "./shared";
 import type { GroupMonthlyData } from "./transactions";
 
+const MAX_DAILY_ASSET_NOISE = 15_000;
+const MIN_MONTHLY_ASSET_TOTAL = MAX_DAILY_ASSET_NOISE + 1;
+
 export function fitCategoriesWithinTotal(total: number, amounts: number[]): number[] {
   const sum = amounts.reduce((value, amount) => value + amount, 0);
   if (sum <= total) return amounts;
@@ -36,6 +39,15 @@ export function fitCategoriesWithinTotal(total: number, amounts: number[]): numb
   }
 
   return fitted;
+}
+
+export function limitMonthlyAssetChange(
+  nextMonthTotal: number,
+  proposedChange: number,
+  minimumTotal: number,
+): number {
+  const maxDecrease = Math.max(0, nextMonthTotal - minimumTotal);
+  return Math.min(proposedChange, maxDecrease);
 }
 
 interface SeedAssetHistoryInput {
@@ -85,7 +97,13 @@ export async function seedAssetHistory({
       const thisMonth = monthKeys[i]!;
       const netIncome = (incomeData[nextMonth] || 0) - (expenseData[nextMonth] || 0);
       const investmentChange = randInt(-20000, 30000);
-      monthlyAssets[thisMonth] = monthlyAssets[nextMonth] - netIncome - investmentChange;
+      const nextMonthTotal = monthlyAssets[nextMonth]!;
+      const monthlyChange = limitMonthlyAssetChange(
+        nextMonthTotal,
+        netIncome + investmentChange,
+        MIN_MONTHLY_ASSET_TOTAL,
+      );
+      monthlyAssets[thisMonth] = nextMonthTotal - monthlyChange;
     }
     groupMonthlyAssets[groupId] = monthlyAssets;
   }
@@ -101,12 +119,9 @@ export async function seedAssetHistory({
       const ms = monthStr(y, m);
       const isLastMonth = idx === monthKeys.length - 1;
       const maxDay = isLastMonth ? Number(asOfDate.slice(-2)) : daysInMonth(y, m);
-      const startAsset = Math.max(0, monthlyAssets[ms] ?? 0);
+      const startAsset = monthlyAssets[ms]!;
       const nextMs = monthKeys[idx + 1];
-      const endAsset = Math.max(
-        0,
-        isLastMonth ? finalAssets : nextMs ? (monthlyAssets[nextMs] ?? 0) : finalAssets,
-      );
+      const endAsset = isLastMonth ? finalAssets : nextMs ? monthlyAssets[nextMs]! : finalAssets;
 
       for (let d = 1; d <= maxDay; d++) {
         const isFirstDay = d === 1;
@@ -119,8 +134,8 @@ export async function seedAssetHistory({
         } else {
           const frac = (d - 1) / maxDay;
           const base = startAsset + (endAsset - startAsset) * frac;
-          const noise = randInt(-15000, 15000);
-          const total = Math.max(0, Math.round(base + noise));
+          const noise = randInt(-MAX_DAILY_ASSET_NOISE, MAX_DAILY_ASSET_NOISE);
+          const total = Math.round(base + noise);
           data.push({ date: dateStr(y, m, d), total });
         }
       }
