@@ -189,29 +189,51 @@ export async function generateInsights(db: Db, groupId: string): Promise<Analyti
     .replaceAll("${previousMonth}", previousMonth);
 
   // Stage 1: Data collection + analysis memo
+  const stage1Errors: unknown[] = [];
   const stage1 = streamText({
     model: getModel(),
     tools: allTools,
     stopWhen: stepCountIs(10),
     system: stage1System,
     prompt: `今日は${today}です。財務データを収集・分析し、詳細な分析メモを作成してください。`,
+    onError: ({ error }) => stage1Errors.push(error),
   });
 
-  const [analysisMemo, stage1Steps] = await Promise.all([stage1.text, stage1.steps]);
+  const [stage1TextResult, stage1StepsResult] = await Promise.allSettled([
+    stage1.text,
+    stage1.steps,
+  ]);
+  if (stage1Errors.length > 0) throw stage1Errors[0];
+  if (stage1TextResult.status === "rejected") throw stage1TextResult.reason;
+  if (stage1StepsResult.status === "rejected") throw stage1StepsResult.reason;
+
+  const analysisMemo = stage1TextResult.value;
+  const stage1Steps = stage1StepsResult.value;
   const stage1ToolCalls = stage1Steps.flatMap((step) => step.toolCalls.map((tc) => tc.toolName));
   console.log(
     `[analytics] Stage 1 - Steps: ${stage1Steps.length}, Tool calls: ${stage1ToolCalls.length > 0 ? stage1ToolCalls.join(", ") : "none"}`,
   );
 
   // Stage 2: Structured insight generation from memo
+  const stage2Errors: unknown[] = [];
   const stage2 = streamText({
     model: getModel(),
     output: Output.object({ schema: insightsSchema }),
     system: STAGE2_SYSTEM_PROMPT,
     prompt: `以下の分析メモを元に、各分野のインサイトを生成してください。\n\n${analysisMemo}`,
+    onError: ({ error }) => stage2Errors.push(error),
   });
 
-  const [stage2Output, stage2Steps] = await Promise.all([stage2.output, stage2.steps]);
+  const [stage2OutputResult, stage2StepsResult] = await Promise.allSettled([
+    stage2.output,
+    stage2.steps,
+  ]);
+  if (stage2Errors.length > 0) throw stage2Errors[0];
+  if (stage2OutputResult.status === "rejected") throw stage2OutputResult.reason;
+  if (stage2StepsResult.status === "rejected") throw stage2StepsResult.reason;
+
+  const stage2Output = stage2OutputResult.value;
+  const stage2Steps = stage2StepsResult.value;
   console.log(`[analytics] Stage 2 - Steps: ${stage2Steps.length}`);
 
   if (!stage2Output) {

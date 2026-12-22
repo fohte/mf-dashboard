@@ -119,9 +119,12 @@ describe("generateCategoryDecisionWithLLM", () => {
 
   test("streamTextの構造化出力エラーを呼び出し元へ伝える", async () => {
     const error = new Error("structured output failed");
-    vi.mocked(streamText).mockReturnValue({
-      output: Promise.reject(error),
-    } as unknown as ReturnType<typeof streamText>);
+    vi.mocked(streamText).mockImplementationOnce((options) => {
+      options.onError?.({ error });
+      return {
+        output: Promise.resolve(null),
+      } as unknown as ReturnType<typeof streamText>;
+    });
 
     await expect(generateCategoryDecisionWithLLM({ transaction, candidates })).rejects.toBe(error);
   });

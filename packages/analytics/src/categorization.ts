@@ -59,6 +59,7 @@ export async function generateCategoryDecisionWithLLM(options: {
     2,
   );
 
+  const streamErrors: unknown[] = [];
   const result = streamText({
     model: getModel(),
     output: Output.object({ schema: categoryDecisionSchema }),
@@ -71,9 +72,14 @@ ${categorizationData}
 END_UNTRUSTED_JSON
 
 confidenceは0から1の数値で、候補に強く一致するときだけ高くしてください。`,
+    onError: ({ error }) => streamErrors.push(error),
   });
 
-  const output = await result.output;
+  const [outputResult] = await Promise.allSettled([result.output]);
+  if (streamErrors.length > 0) throw streamErrors[0];
+  if (outputResult.status === "rejected") throw outputResult.reason;
+
+  const output = outputResult.value;
   if (!output) return null;
 
   return {

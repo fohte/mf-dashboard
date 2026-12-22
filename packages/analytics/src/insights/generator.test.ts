@@ -258,12 +258,25 @@ describe("generateInsights", () => {
     );
   });
 
+  it("should propagate Stage 1 stream errors and skip Stage 2", async () => {
+    const error = new Error("structured output failed");
+    mockStreamText.mockImplementationOnce((options) => {
+      options.onError({ error });
+      return mockStage1Result("", ["getFinancialMetrics"]);
+    });
+
+    await expect(generateInsights(mockDb, groupId)).rejects.toBe(error);
+    expect(mockStreamText).toHaveBeenCalledTimes(1);
+  });
+
   it("should propagate Stage 2 stream errors", async () => {
     const error = new Error("structured output failed");
-    mockStreamText.mockReturnValueOnce(mockStage1Result("memo")).mockImplementationOnce(() => ({
-      output: Promise.reject(error),
-      steps: Promise.resolve([{ toolCalls: [] }]),
-    }));
+    mockStreamText
+      .mockReturnValueOnce(mockStage1Result("memo"))
+      .mockImplementationOnce((options) => {
+        options.onError({ error });
+        return mockStage2Result(validOutput);
+      });
 
     await expect(generateInsights(mockDb, groupId)).rejects.toBe(error);
   });
