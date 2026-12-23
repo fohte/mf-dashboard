@@ -12,3 +12,19 @@ export function assertDatabasePathConfigured(environment: NodeJS.ProcessEnv = pr
     throw new Error("DB_PATH must reference an existing file");
   }
 }
+
+export function getHttpPort(environment: NodeJS.ProcessEnv = process.env) {
+  const value = environment.MCP_PORT;
+
+  if (value === undefined) {
+    return undefined;
+  }
+
+  const port = Number(value);
+
+  if (!/^\d+$/.test(value) || port < 1 || port > 65535) {
+    throw new Error("MCP_PORT must be an integer between 1 and 65535");
+  }
+
+  return port;
+}

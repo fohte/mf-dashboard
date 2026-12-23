@@ -157,6 +157,26 @@ describe("createMcpServer", () => {
     await client.close();
   });
 
+  it("テーブルがないこと以外のDBエラーはそのまま返す", async () => {
+    const error = new Error("query failed", {
+      cause: new Error("database disk image is malformed"),
+    });
+    const db = {
+      select: () => {
+        throw error;
+      },
+    } as unknown as Db;
+    const client = await connectClient(createMcpServer(db, "group-a"));
+
+    const result = await client.callTool({ name: "getLatestMonthlySummary", arguments: {} });
+
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: "query failed" }],
+    });
+    await client.close();
+  });
+
   it("必須入力がない場合はtoolを実行せずにエラーを返す", async () => {
     const client = await connectClient(createMcpServer({} as Db, "group-a"));
 

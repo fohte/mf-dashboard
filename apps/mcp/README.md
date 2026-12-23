@@ -46,6 +46,25 @@ codex mcp add moneyforward \
 
 `DB_PATH` は必須で、既存の SQLite データベースファイルを絶対パスで指定する。MCP クライアントの起動ディレクトリに依存しないため、相対パスや存在しないファイルは受け付けない。個人データを含まない動作確認には `data/demo.db` の絶対パスを指定する。
 
+## HTTP での起動
+
+stdio で接続できないクライアント向けに、`MCP_PORT` を設定すると Streamable HTTP で起動する。全インターフェースの指定ポートで待ち受け、パス `/mcp` で応答する。`MCP_PORT` がなければ stdio で起動する。
+
+```bash
+DB_PATH=/absolute/path/to/mf-dashboard/data/demo.db MCP_PORT=3000 \
+  node /absolute/path/to/mf-dashboard/apps/mcp/dist/index.cjs
+```
+
+クライアントには `http://localhost:3000/mcp` のように URL を指定する。Codex の場合は次のとおり。
+
+```bash
+codex mcp add moneyforward --url http://localhost:3000/mcp
+```
+
+サーバーはセッションを持たないため、再起動後もクライアントは接続し直さずに使える。DB に選択中のグループがなくても起動し、crawler がデータを保存するまで tool はエラーを返す。
+
+**認証機能はないため、そのまま外部に公開しないこと。** ネットワーク制限や認証付きのリバースプロキシを前段に置き、到達できる相手を限定する。ブラウザからのアクセスを防ぐため、`Origin` ヘッダーを持つ要求は拒否する。
+
 ## 利用可能なツール
 
 `packages/analytics` の既存 tool 定義を MCP tool として公開する。

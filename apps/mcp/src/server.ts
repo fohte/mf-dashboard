@@ -19,10 +19,17 @@ function createAnalyticsTools(db: Db, groupId: string) {
 }
 
 async function getRequiredCurrentGroup(db: Db) {
-  const group = await getCurrentGroup(db);
+  const group = await getCurrentGroup(db).catch((error: unknown) => {
+    // A database the crawler has never written to may not have any tables.
+    if (error instanceof Error && String(error.cause).includes("no such table")) {
+      return undefined;
+    }
+
+    throw error;
+  });
 
   if (!group) {
-    throw new Error("No current group found in database");
+    throw new Error("No current group found in database. No data yet: run the crawler first.");
   }
 
   return group;
