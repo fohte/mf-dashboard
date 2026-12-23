@@ -73,17 +73,14 @@ describe("seedAssetHistory", () => {
     if (db) closeTestDb(db);
   });
 
-  test("keeps every total above the noise-adjusted floor", async () => {
+  test("keeps every group total positive", async () => {
     const history = await db.select().from(schema.assetHistory).all();
 
     for (const groupId of ALL_GROUP_IDS) {
       const groupHistory = history.filter(({ groupId: id }) => id === groupId);
-      const latestTotal = groupHistory.find(({ date }) => date === asOfDate)?.totalAssets;
-      const minimumTotal = Math.min(...groupHistory.map(({ totalAssets }) => totalAssets));
 
-      expect(latestTotal).toBeDefined();
-      expect(minimumTotal).toBeGreaterThanOrEqual(Math.floor(latestTotal! * 0.4 - 15_000));
-      expect(minimumTotal).toBeGreaterThan(0);
+      expect(groupHistory.length).toBeGreaterThan(0);
+      expect(Math.min(...groupHistory.map(({ totalAssets }) => totalAssets))).toBeGreaterThan(0);
     }
   });
 

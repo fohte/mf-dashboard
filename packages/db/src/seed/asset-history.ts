@@ -19,45 +19,107 @@ import {
 } from "./shared";
 import type { GroupMonthlyData } from "./transactions";
 
-const MAX_DAILY_ASSET_NOISE = 15_000;
-const ASSET_HISTORY_FLOOR_RATIO = 0.4;
-
-export function fitCategoriesWithinTotal(total: number, amounts: number[]): number[] {
-  const sum = amounts.reduce((value, amount) => value + amount, 0);
-  if (sum <= total) return amounts;
-  if (total === 0 || sum === 0) return amounts.map(() => 0);
-
-  const scaled = amounts.map((amount) => (amount * total) / sum);
-  const fitted = scaled.map(Math.floor);
-  const remainder = total - fitted.reduce((value, amount) => value + amount, 0);
-  const largestRemainders = scaled
-    .map((amount, index) => ({ index, remainder: amount - fitted[index]! }))
-    .sort((a, b) => b.remainder - a.remainder);
-
-  for (const { index } of largestRemainders.slice(0, remainder)) {
-    fitted[index]! += 1;
-  }
-
-  return fitted;
+export interface CategoryAmountEntry {
+  categoryName: string;
+  amount: number;
 }
 
-export function scaleMonthlyAssetChanges(
+/**
+ * Scale historical monthly asset values so they stay at or above `minFloor`
+ * while keeping `latestMonth` pinned to `finalAssets`.
+ */
+export function scaleMonthlyAssetsToFloor(
+  monthlyAssets: Record<string, number>,
+  monthKeys: readonly string[],
   finalAssets: number,
-  monthlyChanges: number[],
-  floorRatio: number,
-): number[] {
-  let cumulativeDecrease = 0;
-  let maxDrawdown = 0;
-  for (let i = monthlyChanges.length - 1; i >= 0; i--) {
-    cumulativeDecrease += monthlyChanges[i]!;
-    maxDrawdown = Math.max(maxDrawdown, cumulativeDecrease);
+  minFloor: number,
+): Record<string, number> {
+  if (monthKeys.length === 0) return {};
+
+  const targetFloor = Math.min(minFloor, Math.max(0, finalAssets));
+  let minRaw = Infinity;
+  for (const key of monthKeys) {
+    const val = monthlyAssets[key] ?? 0;
+    if (val < minRaw) minRaw = val;
   }
 
-  if (maxDrawdown === 0) return monthlyChanges;
+  if (minRaw >= targetFloor) {
+    return { ...monthlyAssets };
+  }
 
-  const floor = finalAssets * floorRatio;
-  const factor = Math.min(1, (finalAssets - floor) / maxDrawdown);
-  return monthlyChanges.map((change) => change * factor);
+  const scaled: Record<string, number> = {};
+  if (finalAssets <= minRaw) {
+    for (const key of monthKeys) {
+      scaled[key] = Math.max(targetFloor, monthlyAssets[key] ?? 0);
+    }
+    scaled[monthKeys[monthKeys.length - 1]!] = finalAssets;
+    return scaled;
+  }
+
+  const scale = (finalAssets - targetFloor) / (finalAssets - minRaw);
+  for (const key of monthKeys) {
+    const raw = monthlyAssets[key] ?? 0;
+    scaled[key] = Math.round(finalAssets - (finalAssets - raw) * scale);
+  }
+  scaled[monthKeys[monthKeys.length - 1]!] = finalAssets;
+  return scaled;
+}
+
+/**
+ * Adjust category amounts so their sum equals `total` (>= 0).
+ * Any remaining amount goes into `residualCategoryName`; if `nonResidual`
+ * already exceeds `total`, entries are proportionally scaled down to fit.
+ */
+export function fitCategoriesToTotal(
+  total: number,
+  nonResidual: readonly CategoryAmountEntry[],
+  residualCategoryName: string,
+  alwaysIncludeResidual: boolean,
+): CategoryAmountEntry[] {
+  const safeTotal = Math.max(0, total);
+  const clamped = nonResidual.map((e) => ({
+    categoryName: e.categoryName,
+    amount: Math.max(0, e.amount),
+  }));
+  const nonResidualSum = clamped.reduce((sum, e) => sum + e.amount, 0);
+
+  let residualAmount = 0;
+  let adjusted = clamped;
+
+  if (nonResidualSum <= safeTotal) {
+    residualAmount = safeTotal - nonResidualSum;
+  } else if (safeTotal === 0) {
+    adjusted = clamped.map((e) => ({ ...e, amount: 0 }));
+  } else {
+    const scale = safeTotal / nonResidualSum;
+    let allocated = 0;
+    let maxIdx = -1;
+    let maxVal = -1;
+    adjusted = clamped.map((e, idx) => {
+      const scaledVal = Math.floor(e.amount * scale);
+      allocated += scaledVal;
+      if (e.amount > maxVal) {
+        maxVal = e.amount;
+        maxIdx = idx;
+      }
+      return { ...e, amount: scaledVal };
+    });
+    const remainder = safeTotal - allocated;
+    if (remainder > 0 && maxIdx >= 0) {
+      adjusted[maxIdx]!.amount += remainder;
+    }
+  }
+
+  const result: CategoryAmountEntry[] = [];
+  if (alwaysIncludeResidual || residualAmount > 0) {
+    result.push({ categoryName: residualCategoryName, amount: residualAmount });
+  }
+  for (const entry of adjusted) {
+    if (entry.amount > 0) {
+      result.push(entry);
+    }
+  }
+  return result;
 }
 
 interface SeedAssetHistoryInput {
@@ -100,27 +162,22 @@ export async function seedAssetHistory({
     const monthlyAssets: Record<string, number> = {};
     const incomeData = groupMonthlyData[groupId].income;
     const expenseData = groupMonthlyData[groupId].expense;
-    const monthlyChanges = Array<number>(monthKeys.length - 1);
 
     monthlyAssets[latestMonth] = finalAssets;
     for (let i = monthKeys.length - 2; i >= 0; i--) {
       const nextMonth = monthKeys[i + 1]!;
+      const thisMonth = monthKeys[i]!;
       const netIncome = (incomeData[nextMonth] || 0) - (expenseData[nextMonth] || 0);
       const investmentChange = randInt(-20000, 30000);
-      monthlyChanges[i] = netIncome + investmentChange;
+      monthlyAssets[thisMonth] = monthlyAssets[nextMonth] - netIncome - investmentChange;
     }
-
-    const scaledMonthlyChanges = scaleMonthlyAssetChanges(
+    const minFloor = Math.round(finalAssets * 0.2);
+    groupMonthlyAssets[groupId] = scaleMonthlyAssetsToFloor(
+      monthlyAssets,
+      monthKeys,
       finalAssets,
-      monthlyChanges,
-      ASSET_HISTORY_FLOOR_RATIO,
+      minFloor,
     );
-    for (let i = monthKeys.length - 2; i >= 0; i--) {
-      const thisMonth = monthKeys[i]!;
-      const nextMonth = monthKeys[i + 1]!;
-      monthlyAssets[thisMonth] = monthlyAssets[nextMonth]! - scaledMonthlyChanges[i]!;
-    }
-    groupMonthlyAssets[groupId] = monthlyAssets;
   }
 
   const generateDailyAssetData = (
@@ -134,9 +191,9 @@ export async function seedAssetHistory({
       const ms = monthStr(y, m);
       const isLastMonth = idx === monthKeys.length - 1;
       const maxDay = isLastMonth ? Number(asOfDate.slice(-2)) : daysInMonth(y, m);
-      const startAsset = monthlyAssets[ms]!;
+      const startAsset = monthlyAssets[ms];
       const nextMs = monthKeys[idx + 1];
-      const endAsset = isLastMonth ? finalAssets : nextMs ? monthlyAssets[nextMs]! : finalAssets;
+      const endAsset = isLastMonth ? finalAssets : nextMs ? monthlyAssets[nextMs] : finalAssets;
 
       for (let d = 1; d <= maxDay; d++) {
         const isFirstDay = d === 1;
@@ -145,12 +202,12 @@ export async function seedAssetHistory({
         if (isLastDay) {
           data.push({ date: dateStr(y, m, d), total: finalAssets });
         } else if (isFirstDay) {
-          data.push({ date: dateStr(y, m, d), total: Math.round(startAsset) });
+          data.push({ date: dateStr(y, m, d), total: startAsset });
         } else {
           const frac = (d - 1) / maxDay;
           const base = startAsset + (endAsset - startAsset) * frac;
-          const noise = randInt(-MAX_DAILY_ASSET_NOISE, MAX_DAILY_ASSET_NOISE);
-          const total = Math.round(base + noise);
+          const noise = randInt(-15000, 15000);
+          const total = Math.max(0, Math.round(base + noise));
           data.push({ date: dateStr(y, m, d), total });
         }
       }
@@ -285,84 +342,113 @@ export async function seedAssetHistory({
         };
 
         if (groupId === GROUP_ID) {
-          let fund: number;
-          let stock: number;
-          let pension: number;
-          let crypto: number;
-          let point: number;
-          let prepaid: number;
-          let deposit: number;
-          if (i === lastIdx) {
-            fund = finalFund;
-            stock = finalStock;
-            pension = finalPension;
-            crypto = finalCrypto;
-            point = finalPoint;
-            prepaid = finalPrepaid;
-            deposit = finalDeposit;
-          } else {
-            [fund, stock, pension, crypto, point, prepaid] = fitCategoriesWithinTotal(total, [
-              categoryAmount(i, finalFund, fundStartDay),
-              stockAmount(i),
-              categoryAmount(i, finalPension, pensionStartDay),
-              categoryAmount(i, finalCrypto, cryptoStartDay),
-              categoryAmount(i, finalPoint, pointStartDay),
-              categoryAmount(i, finalPrepaid, pointStartDay),
-            ]);
-            deposit = total - fund - stock - pension - crypto - point - prepaid;
-          }
+          const entries =
+            i === lastIdx
+              ? [
+                  { categoryName: "預金・現金", amount: finalDeposit },
+                  ...(finalPrepaid > 0
+                    ? [{ categoryName: "電子マネー・プリペイド", amount: finalPrepaid }]
+                    : []),
+                  ...(finalFund > 0 ? [{ categoryName: "投資信託", amount: finalFund }] : []),
+                  ...(finalStock > 0 ? [{ categoryName: "株式(現物)", amount: finalStock }] : []),
+                  ...(finalPension > 0 ? [{ categoryName: "年金", amount: finalPension }] : []),
+                  ...(finalCrypto > 0 ? [{ categoryName: "暗号資産", amount: finalCrypto }] : []),
+                  ...(finalPoint > 0 ? [{ categoryName: "ポイント", amount: finalPoint }] : []),
+                ]
+              : fitCategoriesToTotal(
+                  total,
+                  [
+                    {
+                      categoryName: "電子マネー・プリペイド",
+                      amount: categoryAmount(i, finalPrepaid, pointStartDay),
+                    },
+                    {
+                      categoryName: "投資信託",
+                      amount: categoryAmount(i, finalFund, fundStartDay),
+                    },
+                    { categoryName: "株式(現物)", amount: stockAmount(i) },
+                    {
+                      categoryName: "年金",
+                      amount: categoryAmount(i, finalPension, pensionStartDay),
+                    },
+                    {
+                      categoryName: "暗号資産",
+                      amount: categoryAmount(i, finalCrypto, cryptoStartDay),
+                    },
+                    {
+                      categoryName: "ポイント",
+                      amount: categoryAmount(i, finalPoint, pointStartDay),
+                    },
+                  ],
+                  "預金・現金",
+                  true,
+                );
 
-          await insertCategory("預金・現金", deposit);
-          if (prepaid > 0) await insertCategory("電子マネー・プリペイド", prepaid);
-          if (fund > 0) await insertCategory("投資信託", fund);
-          if (stock > 0) await insertCategory("株式(現物)", stock);
-          if (pension > 0) await insertCategory("年金", pension);
-          if (crypto > 0) await insertCategory("暗号資産", crypto);
-          if (point > 0) await insertCategory("ポイント", point);
+          for (const entry of entries) {
+            await insertCategory(entry.categoryName, entry.amount);
+          }
         } else if (groupId === GROUP_ID_INVESTMENT) {
-          let fund: number;
-          let stock: number;
-          let pension: number;
-          let crypto: number;
-          if (i === lastIdx) {
-            fund = finalFund;
-            stock = finalStock;
-            pension = finalPension;
-            crypto = finalCrypto;
-          } else {
-            [stock, pension, crypto] = fitCategoriesWithinTotal(total, [
-              stockAmount(i),
-              categoryAmount(i, finalPension, pensionStartDay),
-              categoryAmount(i, finalCrypto, cryptoStartDay),
-            ]);
-            // Keep the category breakdown consistent with the generated group total.
-            // Investment trusts are the largest category and absorb daily fluctuations.
-            fund = total - stock - pension - crypto;
-          }
+          const entries =
+            i === lastIdx
+              ? [
+                  ...(finalFund > 0 ? [{ categoryName: "投資信託", amount: finalFund }] : []),
+                  ...(finalStock > 0 ? [{ categoryName: "株式(現物)", amount: finalStock }] : []),
+                  ...(finalPension > 0 ? [{ categoryName: "年金", amount: finalPension }] : []),
+                  ...(finalCrypto > 0 ? [{ categoryName: "暗号資産", amount: finalCrypto }] : []),
+                ]
+              : // Keep the category breakdown consistent with the generated group total.
+                // Investment trusts are the largest category and absorb daily fluctuations.
+                fitCategoriesToTotal(
+                  total,
+                  [
+                    { categoryName: "株式(現物)", amount: stockAmount(i) },
+                    {
+                      categoryName: "年金",
+                      amount: categoryAmount(i, finalPension, pensionStartDay),
+                    },
+                    {
+                      categoryName: "暗号資産",
+                      amount: categoryAmount(i, finalCrypto, cryptoStartDay),
+                    },
+                  ],
+                  "投資信託",
+                  false,
+                );
 
-          if (fund > 0) await insertCategory("投資信託", fund);
-          if (stock > 0) await insertCategory("株式(現物)", stock);
-          if (pension > 0) await insertCategory("年金", pension);
-          if (crypto > 0) await insertCategory("暗号資産", crypto);
+          for (const entry of entries) {
+            await insertCategory(entry.categoryName, entry.amount);
+          }
         } else if (groupId === GROUP_ID_LIVING) {
-          let deposit: number;
-          let prepaid: number;
-          let point: number;
-          if (i === lastIdx) {
-            deposit = livingFinalDeposit;
-            prepaid = livingFinalPrepaid;
-            point = livingFinalPoint;
-          } else {
-            [prepaid, point] = fitCategoriesWithinTotal(total, [
-              categoryAmount(i, livingFinalPrepaid, pointStartDay),
-              categoryAmount(i, livingFinalPoint, pointStartDay),
-            ]);
-            deposit = total - prepaid - point;
-          }
+          const entries =
+            i === lastIdx
+              ? [
+                  { categoryName: "預金・現金", amount: livingFinalDeposit },
+                  ...(livingFinalPrepaid > 0
+                    ? [{ categoryName: "電子マネー・プリペイド", amount: livingFinalPrepaid }]
+                    : []),
+                  ...(livingFinalPoint > 0
+                    ? [{ categoryName: "ポイント", amount: livingFinalPoint }]
+                    : []),
+                ]
+              : fitCategoriesToTotal(
+                  total,
+                  [
+                    {
+                      categoryName: "電子マネー・プリペイド",
+                      amount: categoryAmount(i, livingFinalPrepaid, pointStartDay),
+                    },
+                    {
+                      categoryName: "ポイント",
+                      amount: categoryAmount(i, livingFinalPoint, pointStartDay),
+                    },
+                  ],
+                  "預金・現金",
+                  true,
+                );
 
-          await insertCategory("預金・現金", deposit);
-          if (prepaid > 0) await insertCategory("電子マネー・プリペイド", prepaid);
-          if (point > 0) await insertCategory("ポイント", point);
+          for (const entry of entries) {
+            await insertCategory(entry.categoryName, entry.amount);
+          }
         }
 
         prevTotal = total;
