@@ -9,13 +9,19 @@ async function handleRequest(db: Db, request: IncomingMessage, response: ServerR
     return;
   }
 
+  // Browsers send Origin and MCP clients do not; refusing it blocks DNS rebinding.
+  if (request.headers.origin !== undefined) {
+    response.writeHead(403).end();
+    return;
+  }
+
   // Without sessions there is no stream for GET to open and nothing for DELETE to end.
   if (request.method !== "POST") {
     response.writeHead(405, { allow: "POST" }).end();
     return;
   }
 
-  // The group ID is unused until a tool call, which resolves the current group itself.
+  // This group ID is never queried: each tool call resolves the current group.
   const server = createMcpServer(db, "");
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   response.on("close", () => void server.close());

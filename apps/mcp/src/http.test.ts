@@ -41,15 +41,18 @@ async function callTool() {
 }
 
 describe("createHttpServer", () => {
-  it("データがないDBでもtool一覧を返し、データが入れば再起動せずに結果を返す", async () => {
-    const noData = {
-      isError: true,
-      content: [{ type: "text", text: expect.stringContaining("No data yet") }],
-    };
+  it("データがないDBでもtool一覧を返す", async () => {
     const client = new Client({ name: "mcp-test-client", version: "1.0.0" });
     await client.connect(new StreamableHTTPClientTransport(url));
     expect((await client.listTools()).tools.length).toBeGreaterThan(0);
     await client.close();
+  });
+
+  it("データがなければtoolエラーを返し、データが入れば再起動せずに結果を返す", async () => {
+    const noData = {
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("No data yet") }],
+    };
 
     // No tables yet
     expect(await callTool()).toMatchObject(noData);
@@ -72,6 +75,15 @@ describe("createHttpServer", () => {
     const response = await fetch(new URL(path, url), { method });
 
     expect(response.status).toBe(status);
+  });
+
+  it("Origin付きの要求を拒否する", async () => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { origin: "http://attacker.example.com" },
+    });
+
+    expect(response.status).toBe(403);
   });
 
   it("不正な要求の後も次の要求に応答する", async () => {
