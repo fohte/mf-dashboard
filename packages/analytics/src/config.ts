@@ -1,19 +1,15 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
+import type { LanguageModel } from "ai";
 
 type Provider = "openai" | "anthropic" | "google";
 
-const providers: Record<Provider, () => ReturnType<typeof createOpenAI>> = {
-  openai: () => createOpenAI({ apiKey: process.env.AI_API_KEY }),
-  anthropic: () =>
-    createAnthropic({ apiKey: process.env.AI_API_KEY }) as unknown as ReturnType<
-      typeof createOpenAI
-    >,
-  google: () =>
-    createGoogleGenerativeAI({ apiKey: process.env.AI_API_KEY }) as unknown as ReturnType<
-      typeof createOpenAI
-    >,
+const providers: Record<Provider, (model: string) => LanguageModel> = {
+  // OpenAI-compatible gateways set by OPENAI_BASE_URL may only serve Chat Completions.
+  openai: (model) => createOpenAI({ apiKey: process.env.AI_API_KEY }).chat(model),
+  anthropic: (model) => createAnthropic({ apiKey: process.env.AI_API_KEY })(model),
+  google: (model) => createGoogleGenerativeAI({ apiKey: process.env.AI_API_KEY })(model),
 };
 
 export function isLLMEnabled(): boolean {
@@ -32,5 +28,5 @@ export function getModel() {
     throw new Error(`Unknown AI provider: ${provider}`);
   }
 
-  return providers[provider]()(model);
+  return providers[provider](model);
 }
