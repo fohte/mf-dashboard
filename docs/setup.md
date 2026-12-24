@@ -276,7 +276,7 @@ AI_MODEL=<provider-model-id>
 AI_API_KEY=<provider-api-key>
 ```
 
-- `AI_PROVIDER`: `openai`、`anthropic`、`google`のいずれか
+- `AI_PROVIDER`: `openai`、`anthropic`、`google`のいずれか。`openai`はChat Completions APIを使うため、このAPIでfunction toolsを使えないモデルは、財務インサイトと家計AIチャットに利用できない
 - `AI_MODEL`: 選択したプロバイダーで利用可能なモデルID
 - `AI_API_KEY`: 選択したプロバイダーのAPIキー。ブラウザーへは公開せず、`.env`だけに保存する
 
