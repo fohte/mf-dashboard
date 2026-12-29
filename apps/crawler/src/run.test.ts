@@ -195,9 +195,10 @@ describe("runCrawler progress", () => {
   });
 
   test("グループ復元を完了してから成功通知を送る", async () => {
+    const originalGroup = { id: "group-a", name: "Group A", isCurrent: true };
     const dispose = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     vi.mocked(createGroupScope).mockResolvedValueOnce({
-      originalGroup: null,
+      originalGroup,
       [Symbol.asyncDispose]: dispose,
     });
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
@@ -208,6 +209,53 @@ describe("runCrawler progress", () => {
 
     await runCrawler(progress);
 
+    expect(runNotificationPhase).toHaveBeenCalledWith([], originalGroup);
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(runNotificationPhase).mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("設定したグループへ成功通知し、crawl開始時のグループ復元は維持する", async () => {
+    const originalGroup = { id: "group-a", name: "Group A", isCurrent: true };
+    const configuredGroup = { id: "group-b", name: "Group B", isCurrent: true };
+    const dispose = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    vi.mocked(runLoadPhase).mockReturnValue({
+      skipRefresh: false,
+      cleanupGroups: false,
+      defaultGroupName: "Group B",
+      authState: "configured",
+      dbPath: "/tmp/demo.db",
+      dbExists: true,
+      scrapeMode: "month",
+      isHistoryMode: false,
+      isDebug: false,
+      isHeaded: false,
+    });
+    vi.mocked(createGroupScope).mockResolvedValueOnce({
+      originalGroup,
+      [Symbol.asyncDispose]: dispose,
+    });
+    vi.mocked(runScrapePhase).mockResolvedValueOnce({
+      defaultGroup: configuredGroup,
+      groupDataList: [],
+      globalData: {
+        registeredAccounts: { accounts: [] },
+        portfolio: { items: [], totalAssets: 0 },
+        liabilities: { items: [], totalLiabilities: 0 },
+        cashFlow: { month: "2026-07", totalIncome: 0, totalExpense: 0, balance: 0, items: [] },
+        refreshResult: null,
+      },
+    });
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+
+    await runCrawler(progress);
+
+    expect(runNotificationPhase).toHaveBeenCalledWith([], configuredGroup);
     expect(dispose).toHaveBeenCalledOnce();
     expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(runNotificationPhase).mock.invocationCallOrder[0]!,

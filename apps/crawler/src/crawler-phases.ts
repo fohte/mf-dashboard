@@ -47,6 +47,7 @@ const DEBUG_DIR = path.resolve(import.meta.dirname, "../debug");
 export interface CrawlerConfig {
   skipRefresh: boolean;
   cleanupGroups: boolean;
+  defaultGroupName?: string;
   authState: "configured" | "none";
   dbPath: string;
   dbExists: boolean;
@@ -100,6 +101,7 @@ export function loadCrawlerConfig(
   return {
     skipRefresh,
     cleanupGroups,
+    defaultGroupName: env.DEFAULT_GROUP_NAME || undefined,
     authState: authStateExists() ? "configured" : "none",
     dbPath,
     dbExists,
@@ -114,6 +116,7 @@ function logCrawlerOptions(config: CrawlerConfig): void {
   phase("Options");
   log(`SKIP_REFRESH:   ${config.skipRefresh}`);
   info(`CLEANUP_GROUPS: ${config.cleanupGroups}`);
+  log(`DEFAULT_GROUP_NAME: ${config.defaultGroupName ? "configured" : "not configured"}`);
   log(`SCRAPE_MODE:    ${config.scrapeMode} (DB exists: ${config.dbExists})`);
   log(`DEBUG:          ${config.isDebug}`);
   log(`HEADED:         ${config.isHeaded}`);
@@ -176,12 +179,13 @@ export async function runAuthPhase(page: Page, context: BrowserContext): Promise
 
 export async function runScrapePhase(
   page: Page,
-  config: Pick<CrawlerConfig, "skipRefresh">,
+  config: Pick<CrawlerConfig, "defaultGroupName" | "skipRefresh">,
   progress: CrawlerProgressReporter,
 ): Promise<ScrapeResult> {
   phase("Scrape");
   const scrapeResult = await scrapeAllGroups(page, progress, {
     skipRefresh: config.skipRefresh,
+    defaultGroupName: config.defaultGroupName,
   });
 
   info(`Scraped ${scrapeResult.groupDataList.length} groups`);

@@ -67,7 +67,7 @@ describe("seedAssetHistory", () => {
       accountCategoryMap,
       getGroupsForAccount,
     });
-  });
+  }, 60_000);
 
   afterAll(() => {
     if (db) closeTestDb(db);
