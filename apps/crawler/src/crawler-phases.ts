@@ -545,7 +545,6 @@ export async function handleCrawlerFailure(
       info(`Debug screenshot saved to ${screenshotPath}`);
     } catch (screenshotError) {
       error("Failed to save debug screenshot:", screenshotError);
-      captureExceptionOnce(screenshotError);
     }
   }
 

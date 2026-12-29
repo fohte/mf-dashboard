@@ -8,7 +8,7 @@ export async function register(): Promise<void> {
     return;
   }
 
-  const { initializeObservability } = await import("./src/lib/observability");
+  const { initializeObservability } = await import("./lib/observability");
   initializeObservability();
 }
 
@@ -20,6 +20,6 @@ export const onRequestError: Instrumentation.onRequestError = async (error) => {
     return;
   }
 
-  const { captureExceptionOnce } = await import("./src/lib/observability");
+  const { captureExceptionOnce } = await import("./lib/observability");
   captureExceptionOnce(error);
 };

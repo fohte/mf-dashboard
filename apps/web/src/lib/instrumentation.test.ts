@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./observability", () => mocks);
 
-const { onRequestError, register } = await import("../../instrumentation");
+const { onRequestError, register } = await import("../instrumentation");
 
 describe("web instrumentation", () => {
   beforeEach(() => vi.clearAllMocks());

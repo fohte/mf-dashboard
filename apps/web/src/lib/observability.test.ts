@@ -17,54 +17,81 @@ describe("web observability", () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.unstubAllEnvs());
 
-  it("strips request, console, and exception contents from Sentry events", () => {
-    const event = {
-      breadcrumbs: [{ message: "private console output" }],
-      contexts: { request: { body: "private chat content" } },
-      exception: {
-        values: [
+  it("keeps exception types and first lines while removing request contents", () => {
+    const cause = new TypeError("cause first line\ncause detail");
+    const failure = new Error("failure first line\nat private filename", { cause });
+    const exceptions = [failure, failure.cause as Error].map((exception) => ({
+      type: exception.name,
+      value: exception.message,
+      mechanism: { type: "generic", data: { origin: "server" } },
+      stacktrace: {
+        frames: [
           {
-            type: "PrivateError",
-            value: "private MCP tool output",
-            mechanism: { type: "generic", data: { input: "private mechanism data" } },
-            stacktrace: {
-              frames: [
-                {
-                  filename: "server.js",
-                  vars: { input: "private tool input" },
-                  context_line: "private source context",
-                },
-              ],
-            },
+            filename: "server.js",
+            lineno: 42,
+            vars: { input: "private data" },
+            context_line: "retained source context",
           },
+          { filename: "parsed-from-message.js", vars: { input: "private data" } },
         ],
       },
-      extra: { message: "private tool data" },
-      culprit: "private request path",
-      fingerprint: ["private fingerprint"],
-      logentry: { message: "private log message" },
-      message: "private error text",
-      request: { data: "private request body", headers: { authorization: "secret" } },
-      transaction: "/api/chat?message=private",
-      transaction_info: { source: "private route source" },
-      type: undefined,
-      user: { id: "private user" },
+    }));
+    const event = {
+      breadcrumbs: [{ message: "private console output" }],
+      contexts: { runtime: { name: "node" } },
+      exception: { values: exceptions },
+      extra: { input: "private request body" },
+      message: "event first line\nprivate second line",
+      request: { data: "private request body" },
+      tags: { environment: "test" },
+      transaction: "/api/server",
+      server_name: "server.example",
+      user: { id: "test-user" },
     } as unknown as Parameters<typeof sanitizeSentryEvent>[0];
 
     const sanitized = sanitizeSentryEvent(event);
-    const serialized = JSON.stringify(sanitized);
 
-    expect(serialized).not.toContain("private");
+    expect(sanitized.message).toBe("event first line");
+    expect(sanitized.exception?.values?.map(({ type, value }) => ({ type, value }))).toEqual([
+      { type: "Error", value: "failure first line" },
+      { type: "TypeError", value: "cause first line" },
+    ]);
+    expect(sanitized.exception?.values?.[0]?.mechanism).toEqual({
+      type: "generic",
+      data: { origin: "server" },
+    });
+    expect(sanitized.exception?.values?.[0]?.stacktrace?.frames).toEqual([
+      { filename: "server.js", lineno: 42, context_line: "retained source context" },
+    ]);
+    expect(sanitized.request).toBeUndefined();
+    expect(sanitized.extra).toBeUndefined();
     expect(sanitized.breadcrumbs).toEqual([]);
+    expect(sanitized.contexts).toBeDefined();
+    expect(sanitized.tags).toEqual({ environment: "test" });
+    expect(sanitized.transaction).toBe("/api/server");
+    expect(sanitized.server_name).toBe("server.example");
+    expect(sanitized.user).toEqual({ id: "test-user" });
+  });
+
+  it("clears messages for AI SDK error types", () => {
+    const event = {
+      message: "private chat content",
+      exception: {
+        values: [{ type: "AI_NoOutputGeneratedError", value: "private chat content" }],
+      },
+    } as Parameters<typeof sanitizeSentryEvent>[0];
+
+    const sanitized = sanitizeSentryEvent(event);
+
+    expect(sanitized.message).toBe("");
     expect(sanitized.exception?.values?.[0]).toMatchObject({
-      type: "Error",
-      value: "Application error",
-      stacktrace: { frames: [{ filename: "server.js" }] },
+      type: "AI_NoOutputGeneratedError",
+      value: "",
     });
   });
 
   it("captures the same exception object once", () => {
-    const error = new Error("private error text");
+    const error = new Error("server failure");
 
     captureExceptionOnce(error);
     captureExceptionOnce(error);

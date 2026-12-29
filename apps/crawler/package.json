@@ -29,6 +29,7 @@
     "@mf-dashboard/date-utils": "workspace:*",
     "@mf-dashboard/db": "workspace:*",
     "@mf-dashboard/meta": "workspace:*",
+    "@sentry/node": "catalog:",
     "@slack/web-api": "8.2.0",
     "drizzle-orm": "catalog:",
     "playwright": "catalog:",

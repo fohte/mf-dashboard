@@ -140,7 +140,7 @@ describe("POST /api/chat", () => {
         maxOutputTokens: 2_000,
         model: "test-model",
         messages: modelMessages,
-        onAbort: mocks.releaseChatSlot,
+        onAbort: expect.any(Function),
         onError: expect.any(Function),
         onFinish: mocks.releaseChatSlot,
         prepareStep: expect.any(Function),
@@ -228,6 +228,37 @@ describe("POST /api/chat", () => {
 
     expect(mocks.releaseChatSlot).toHaveBeenCalledOnce();
     expect(mocks.captureException).toHaveBeenCalledWith(error);
+  });
+
+  it("reports a generation timeout and releases the concurrency slot", async () => {
+    await POST(request({ messages }));
+
+    const onAbort = mocks.streamText.mock.calls[0]![0].onAbort as () => void;
+    onAbort();
+
+    expect(mocks.releaseChatSlot).toHaveBeenCalledOnce();
+    expect(mocks.captureException).toHaveBeenCalledOnce();
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Chat generation timed out" }),
+    );
+  });
+
+  it("does not report an abort caused by the client", async () => {
+    const controller = new AbortController();
+    const cancelledRequest = new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages }),
+      signal: controller.signal,
+    });
+    await POST(cancelledRequest);
+    controller.abort();
+
+    const onAbort = mocks.streamText.mock.calls[0]![0].onAbort as () => void;
+    onAbort();
+
+    expect(mocks.releaseChatSlot).toHaveBeenCalledOnce();
+    expect(mocks.captureException).not.toHaveBeenCalled();
   });
 
   it("does not report a stream error after the request was cancelled", async () => {

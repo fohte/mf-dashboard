@@ -295,7 +295,12 @@ export async function POST(request: Request): Promise<Response> {
       experimental_transform: smoothStream(),
       maxOutputTokens: CHAT_MAX_OUTPUT_TOKENS,
       model,
-      onAbort: releaseChatSlot,
+      onAbort: () => {
+        releaseChatSlot();
+        if (!request.signal.aborted) {
+          captureExceptionOnce(new Error("Chat generation timed out"));
+        }
+      },
       onChunk: ({ chunk }) => {
         if (chunk.type === "text-delta") assistantText += chunk.text;
         if (chunk.type === "tool-result" && chunk.toolName === "presentChart") {

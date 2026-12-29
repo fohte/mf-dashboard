@@ -16,6 +16,7 @@
     "@mf-dashboard/analytics": "workspace:*",
     "@mf-dashboard/db": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@sentry/node": "catalog:",
     "zod": "4.6.7"
   },
   "devDependencies": {

@@ -189,6 +189,9 @@ catalogs:
     '@libsql/client':
       specifier: 0.18.0
       version: 0.18.0
+    '@sentry/node':
+      specifier: 10.58.0
+      version: 10.58.0
     '@types/node':
       specifier: 26.6.12
       version: 26.6.12
@@ -257,6 +260,9 @@ importers:
       '@mf-dashboard/meta':
         specifier: workspace:*
         version: link:../../packages/meta
+      '@sentry/node':
+        specifier: 'catalog:'
+        version: 10.58.0(@opentelemetry/exporter-trace-otlp-http@0.219.0(@opentelemetry/api@1.9.1))(supports-color@10.2.2)
       '@slack/web-api':
         specifier: 8.2.0
         version: 8.2.0
@@ -297,6 +303,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(supports-color@10.2.2)(zod@4.6.7)
+      '@sentry/node':
+        specifier: 'catalog:'
+        version: 10.58.0(@opentelemetry/exporter-trace-otlp-http@0.219.0(@opentelemetry/api@1.9.1))(supports-color@10.2.2)
       zod:
         specifier: 4.6.7
         version: 4.6.7
