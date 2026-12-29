@@ -200,6 +200,7 @@ describe("loadCrawlerConfig", () => {
   test("環境変数の指定を優先する", () => {
     const env: NodeJS.ProcessEnv = {
       CLEANUP_GROUPS: "true",
+      DEFAULT_GROUP_NAME: "Group A",
       DB_PATH: "/tmp/test.db",
       DEBUG: "true",
       HEADED: "true",
@@ -215,12 +216,23 @@ describe("loadCrawlerConfig", () => {
 
     expect(config.skipRefresh).toBe(true);
     expect(config.cleanupGroups).toBe(true);
+    expect(config.defaultGroupName).toBe("Group A");
     expect(config.dbPath).toBe("/tmp/test.db");
     expect(config.dbExists).toBe(true);
     expect(config.scrapeMode).toBe("history");
     expect(config.isHistoryMode).toBe(true);
     expect(config.isDebug).toBe(true);
     expect(config.isHeaded).toBe(true);
+  });
+
+  test("空の既定グループ設定は未設定として扱う", () => {
+    const config = loadCrawlerConfig(
+      { DEFAULT_GROUP_NAME: "" },
+      () => false,
+      () => false,
+    );
+
+    expect(config.defaultGroupName).toBeUndefined();
   });
 });
 

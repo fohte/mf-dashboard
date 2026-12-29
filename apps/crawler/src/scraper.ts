@@ -73,6 +73,12 @@ export interface ScrapeResult {
   defaultGroup: Group | null;
 }
 
+function defaultGroupNotFoundError(): Error {
+  const error = new Error("No group matches DEFAULT_GROUP_NAME");
+  error.name = "DefaultGroupNotFoundError";
+  return error;
+}
+
 // ============================================================
 // Phase 1: Global Data (グループ選択なしでのみ取得)
 // ============================================================
@@ -300,10 +306,23 @@ export async function scrapeAllGroups(
     progress,
     CRAWLER_STEPS.groupList,
     async () => {
-      const defaultGroup = await getCurrentGroup(page);
-      log(defaultGroup ? "Default group state captured" : "No default group found");
-
-      const allGroups = await getAllGroups(page);
+      const configuredGroupName = options.defaultGroupName;
+      let defaultGroup: Group | null;
+      let allGroups: Group[];
+      if (configuredGroupName) {
+        try {
+          allGroups = await getAllGroups(page);
+        } catch {
+          throw defaultGroupNotFoundError();
+        }
+        const matchedGroup = allGroups.find((group) => group.name === configuredGroupName);
+        if (!matchedGroup) throw defaultGroupNotFoundError();
+        defaultGroup = { ...matchedGroup, isCurrent: true };
+      } else {
+        defaultGroup = await getCurrentGroup(page);
+        log(defaultGroup ? "Default group state captured" : "No default group found");
+        allGroups = await getAllGroups(page);
+      }
       log(`Found ${allGroups.length} groups`);
       return { defaultGroup, allGroups };
     },
