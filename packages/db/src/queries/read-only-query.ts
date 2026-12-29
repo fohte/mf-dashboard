@@ -167,9 +167,9 @@ export function describeDatabaseSchema(): string {
 - 未取得日の分類別合計では、口座境界で振替を分類し、共通のユーザー定義グループがある内部振替を除外する。通常支出と対応する振替支出の mirror は別々に分類へ含まれるため、同じ支出の金額が両方のカテゴリに計上されることがある
 - 収支は上記で分類した収入合計から支出合計を引いた値であり、全取引の単純なSUMではない。月別収支のSQLでは、同一の振替レコードや対応する通常明細を重複集計しない
 - chat query sandboxの${transactions}.is_internal_transfer = 1は、保存済みグループ表示で振替として表示された明細、または振替元・振替先が同じユーザー定義groupに属する内部振替を表し、収支集計から除外する
-- chat query sandboxの${transactions}.transfer_counterparty_keyは振替相手口座の匿名stable keyであり、振替の重複排除にはraw IDではなくこの値を使用する
+- chat query sandboxの${transactions}.transfer_counterparty_keyは振替相手口座の匿名stable keyである。未取得日の月別収支と年初来収支で振替レコードを重複除外するキーは(${transactions}.${schema.transactions.accountId.name}, ${transactions}.${schema.transactions.transferTargetAccountId.name}, ${transactions}.transfer_counterparty_key, ${transactions}.${schema.transactions.date.name}, ABS(${transactions}.${schema.transactions.amount.name}))の組み合わせである。同じ外部口座から複数のグループ内口座への同日同額の振替を別々に保つため、この組で判定する
 - 未取得日の振替のうち、振替元または振替先の口座IDが未解決のものはchat query sandboxから除外済みであり、収入・支出へ集計しない
-- chat query sandboxのaccounts・holdings・transactionsにあるmf_idは匿名化のため常にNULL。件数にはid、振替の重複排除にはtransfer_counterparty_keyを使用する
+- chat query sandboxのaccounts・holdings・transactionsにあるmf_idは匿名化のため常にNULL。件数にはidを使用する
 - 月はsubstr(${transactions}.${schema.transactions.date.name}, 1, 7)でYYYY-MMとして取得できる
 - ${schema.transactions.category.name}が大カテゴリ、${schema.transactions.subCategory.name}が中カテゴリ、${schema.transactions.description.name}が個別明細の内容
 - chat query sandboxの${transactions}は保存済みグループ表示期間内では表示された明細に限定され、未取得日では現在グループの振替元または振替先口座に関係する行へ限定済み。表示済みの明細は口座が${groupAccounts}に含まれない場合や${schema.transactions.accountId.name}がNULLの場合もあるため、${transactions}を${groupAccounts}で絞り直さない

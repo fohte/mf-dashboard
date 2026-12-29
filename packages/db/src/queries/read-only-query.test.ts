@@ -548,6 +548,9 @@ describe("executeReadOnlyQuery", () => {
     expect(description).toContain("transactionsをgroup_accountsで絞り直さない");
     expect(description).toContain("account_idがNULLの場合もある");
     expect(description).toContain("通常明細だけを数え");
+    expect(description).toContain(
+      "(transactions.account_id, transactions.transfer_target_account_id, transactions.transfer_counterparty_key, transactions.date, ABS(transactions.amount))",
+    );
   });
 
   it("bindしたgroupIdを使う自由なSELECTを実行する", async () => {
