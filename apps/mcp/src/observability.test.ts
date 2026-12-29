@@ -26,37 +26,19 @@ describe("MCP observability", () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.unstubAllEnvs());
 
-  it("keeps exception types and first lines while removing request contents", () => {
+  it("truncates exception messages to their first line", () => {
     const cause = new TypeError("cause first line\ncause detail");
     const failure = new Error("failure first line\nat private filename", { cause });
-    const exceptions = [failure, failure.cause as Error].map((exception) => ({
-      type: exception.name,
-      value: exception.message,
-      mechanism: { type: "generic", data: { origin: "mcp" } },
-      stacktrace: {
-        frames: [
-          {
-            filename: "mcp.js",
-            lineno: 42,
-            vars: { input: "private data" },
-            context_line: "retained source context",
-          },
-          { filename: "parsed-from-message.js", vars: { input: "private data" } },
+    const event = {
+      type: undefined,
+      message: "event first line\nprivate second line",
+      exception: {
+        values: [
+          { type: failure.name, value: failure.message },
+          { type: cause.name, value: cause.message },
         ],
       },
-    }));
-    const event = {
-      breadcrumbs: [{ message: "private console output" }],
-      contexts: { runtime: { name: "node" } },
-      exception: { values: exceptions },
-      extra: { input: "private tool data" },
-      message: "event first line\nprivate second line",
-      request: { data: "private request body" },
-      tags: { environment: "test" },
-      transaction: "/mcp/tools",
-      server_name: "mcp.example",
-      user: { id: "test-user" },
-    } as unknown as Parameters<typeof sanitizeSentryEvent>[0];
+    } as Parameters<typeof sanitizeSentryEvent>[0];
 
     const sanitized = sanitizeSentryEvent(event);
 
@@ -65,38 +47,108 @@ describe("MCP observability", () => {
       { type: "Error", value: "failure first line" },
       { type: "TypeError", value: "cause first line" },
     ]);
+  });
+
+  it("drops stack frames without a line number and strips frame vars", () => {
+    const event = {
+      type: undefined,
+      exception: {
+        values: [
+          {
+            type: "Error",
+            value: "tool failure",
+            stacktrace: {
+              frames: [
+                {
+                  filename: "mcp.js",
+                  lineno: 42,
+                  vars: { input: "private data" },
+                  context_line: "retained source context",
+                },
+                { filename: "parsed-from-message.js", vars: { input: "private data" } },
+              ],
+            },
+          },
+        ],
+      },
+    } as Parameters<typeof sanitizeSentryEvent>[0];
+
+    const sanitized = sanitizeSentryEvent(event);
+
+    expect(sanitized.exception?.values?.[0]?.stacktrace?.frames).toEqual([
+      { filename: "mcp.js", lineno: 42, context_line: "retained source context" },
+    ]);
+  });
+
+  it("removes request, extra, and breadcrumbs", () => {
+    const event = {
+      type: undefined,
+      breadcrumbs: [{ message: "console output" }],
+      extra: { input: "tool content" },
+      request: { data: "request body" },
+    } as Parameters<typeof sanitizeSentryEvent>[0];
+
+    const sanitized = sanitizeSentryEvent(event);
+
+    expect(sanitized.request).toBeUndefined();
+    expect(sanitized.extra).toBeUndefined();
+    expect(sanitized.breadcrumbs).toEqual([]);
+  });
+
+  it("preserves mechanism, contexts, tags, transaction, server name, and user", () => {
+    const event = {
+      type: undefined,
+      contexts: { runtime: { name: "node" } },
+      exception: {
+        values: [
+          {
+            type: "Error",
+            value: "failure",
+            mechanism: { type: "generic", data: { origin: "mcp" } },
+          },
+        ],
+      },
+      server_name: "mcp.example",
+      tags: { environment: "test" },
+      transaction: "/mcp/tools",
+      user: { id: "test-user" },
+    } as Parameters<typeof sanitizeSentryEvent>[0];
+
+    const sanitized = sanitizeSentryEvent(event);
+
+    expect(sanitized.contexts).toEqual({ runtime: { name: "node" } });
     expect(sanitized.exception?.values?.[0]?.mechanism).toEqual({
       type: "generic",
       data: { origin: "mcp" },
     });
-    expect(sanitized.exception?.values?.[0]?.stacktrace?.frames).toEqual([
-      { filename: "mcp.js", lineno: 42, context_line: "retained source context" },
-    ]);
-    expect(sanitized.request).toBeUndefined();
-    expect(sanitized.extra).toBeUndefined();
-    expect(sanitized.breadcrumbs).toEqual([]);
-    expect(sanitized.contexts).toBeDefined();
     expect(sanitized.tags).toEqual({ environment: "test" });
     expect(sanitized.transaction).toBe("/mcp/tools");
     expect(sanitized.server_name).toBe("mcp.example");
     expect(sanitized.user).toEqual({ id: "test-user" });
   });
 
-  it("clears messages for AI SDK error types", () => {
+  it("clears every exception message when an AI SDK error appears in the cause chain", () => {
+    const cause = new SyntaxError("generated text in cause\ncause detail");
+    const failure = new Error("generated text in error\nerror detail", { cause });
+    failure.name = "AI_JSONParseError";
     const event = {
-      message: "private chat content",
+      type: undefined,
+      message: "generated text in event",
       exception: {
-        values: [{ type: "AI_NoOutputGeneratedError", value: "private chat content" }],
+        values: [
+          { type: failure.name, value: failure.message },
+          { type: cause.name, value: cause.message },
+        ],
       },
     } as Parameters<typeof sanitizeSentryEvent>[0];
 
     const sanitized = sanitizeSentryEvent(event);
 
     expect(sanitized.message).toBe("");
-    expect(sanitized.exception?.values?.[0]).toMatchObject({
-      type: "AI_NoOutputGeneratedError",
-      value: "",
-    });
+    expect(sanitized.exception?.values?.map(({ type, value }) => ({ type, value }))).toEqual([
+      { type: "AI_JSONParseError", value: "" },
+      { type: "SyntaxError", value: "" },
+    ]);
   });
 
   it("replaces the default unhandled rejection integration with strict mode", () => {

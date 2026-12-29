@@ -14,6 +14,9 @@ const capturedExceptions = new WeakSet<object>();
 
 export function sanitizeSentryEvent(event: SentryErrorEvent): SentryErrorEvent {
   const sanitized = redactEvent(event);
+  const hasAiError = sanitized.exception?.values?.some((exception) =>
+    exception.type?.startsWith("AI_"),
+  );
   delete sanitized.request;
   delete sanitized.extra;
   sanitized.breadcrumbs = [];
@@ -22,10 +25,9 @@ export function sanitizeSentryEvent(event: SentryErrorEvent): SentryErrorEvent {
     sanitized.exception = {
       ...sanitized.exception,
       values: sanitized.exception.values.map((exception) => {
-        const isAiError = exception.type?.startsWith("AI_") ?? false;
         return {
           ...exception,
-          value: isAiError ? "" : firstLine(exception.value),
+          value: hasAiError ? "" : firstLine(exception.value),
           ...(exception.stacktrace
             ? {
                 stacktrace: {
@@ -42,9 +44,7 @@ export function sanitizeSentryEvent(event: SentryErrorEvent): SentryErrorEvent {
   }
 
   if (sanitized.message !== undefined) {
-    sanitized.message = sanitized.exception?.values?.[0]?.type?.startsWith("AI_")
-      ? ""
-      : firstLine(sanitized.message);
+    sanitized.message = hasAiError ? "" : firstLine(sanitized.message);
   }
 
   return sanitized;
