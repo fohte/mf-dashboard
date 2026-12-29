@@ -1,4 +1,4 @@
-import { getJstDateParts } from "@mf-dashboard/date-utils";
+import { getJstDateParts, getJstTodayIsoDate } from "@mf-dashboard/date-utils";
 import type { CashFlowSummary, CashFlowItem } from "@mf-dashboard/db/types";
 import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Locator, Page } from "playwright";
@@ -65,6 +65,73 @@ export function parseCashFlowMonthCsvHref(href: string | null): string | null {
   const month = Number(href?.match(/[?&]month=(\d{1,2})/)?.[1]);
   if (!year || !Number.isInteger(month) || month < 1 || month > 12) return null;
   return `${year}-${String(month).padStart(2, "0")}`;
+}
+
+function getDisplayedCashFlowState(
+  headerText: string | null,
+  csvHref: string | null,
+): { month: string; periodStart: string; periodEnd: string } | null {
+  const month = parseCashFlowMonthCsvHref(csvHref) ?? parseCashFlowMonthHeader(headerText);
+  return month ? { month, ...resolveCashFlowPeriod(headerText, month) } : null;
+}
+
+export function isCurrentAccountingPeriod(
+  period: { periodStart: string; periodEnd: string },
+  today = getJstTodayIsoDate(),
+): boolean {
+  return period.periodStart <= today && today <= period.periodEnd;
+}
+
+async function readDisplayedCashFlowState(
+  page: Page,
+): Promise<{ month: string; periodStart: string; periodEnd: string } | null> {
+  const monthHeader = page.locator(".fc-header-title h2").first();
+  const csvLink = page.locator("a[href*='/cf/csv']").first();
+  const [headerText, csvHref] = await Promise.all([
+    monthHeader
+      .count()
+      .then((count) =>
+        count > 0 ? monthHeader.textContent({ timeout: 3000 }).catch(() => null) : null,
+      ),
+    csvLink
+      .count()
+      .then((count) =>
+        count > 0 ? csvLink.getAttribute("href", { timeout: 3000 }).catch(() => null) : null,
+      ),
+  ]);
+  return getDisplayedCashFlowState(headerText, csvHref);
+}
+
+export async function ensureCurrentCashFlowView(
+  page: Page,
+): Promise<{ month: string; periodStart: string; periodEnd: string }> {
+  let displayedState = await readDisplayedCashFlowState(page);
+  if (!displayedState) throw new Error("Could not determine the displayed cash flow month");
+  if (isCurrentAccountingPeriod(displayedState)) return displayedState;
+
+  const todayButton = page.locator(".fc-button-today").first();
+  await todayButton.waitFor({ state: "visible", timeout: 3000 }).catch(() => undefined);
+  if (!(await todayButton.isVisible())) {
+    throw new Error(`Could not navigate cash flow from ${displayedState.month} to today`);
+  }
+
+  debug("Clicking today button to navigate to the current accounting period");
+  await waitForCashFlowFetchApplied(page, async () => {
+    const [fetchResponse] = await Promise.all([
+      page.waitForResponse(
+        (response) => response.url().includes("/cf/fetch") && response.status() === 200,
+      ),
+      todayButton.click(),
+    ]);
+    const responseFailure = await fetchResponse.finished();
+    if (responseFailure) throw responseFailure;
+  });
+
+  displayedState = await readDisplayedCashFlowState(page);
+  if (!displayedState || !isCurrentAccountingPeriod(displayedState)) {
+    throw new Error("Cash flow did not return to the current accounting period");
+  }
+  return displayedState;
 }
 
 export async function waitForCashFlowFetchApplied(
@@ -469,6 +536,7 @@ export async function scrapeCashFlowHistory(
   await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
   // テーブルが表示されるまで待機
   await page.locator("#cf-detail-table").waitFor({ state: "visible", timeout: 10000 });
+  await ensureCurrentCashFlowView(page);
 
   const results: CashFlowHistoryResult[] = [];
 

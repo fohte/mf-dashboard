@@ -239,6 +239,10 @@ export async function replaceTransactionsForMonth(
   }
 
   // Validate the complete replacement before deleting existing data.
+  await db
+    .delete(schema.groupCashFlowPeriods)
+    .where(eq(schema.groupCashFlowPeriods.month, month))
+    .run();
   const deleted = await deleteTransactionsForDateRange(db, { ...replacementRange, toExclusive });
   if (deleted > 0) {
     console.log(

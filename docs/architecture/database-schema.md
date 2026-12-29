@@ -130,6 +130,29 @@ erDiagram
         text updated_at
     }
 
+    group_cash_flow_periods {
+        integer id PK
+        text group_id FK "CASCADE"
+        text month
+        text period_start
+        text period_end
+        text created_at
+        text updated_at
+    }
+
+    group_cash_flow_items {
+        integer id PK
+        integer period_id FK "CASCADE"
+        text mf_id FK "CASCADE"
+        text type
+        text category
+        text sub_category
+        boolean is_transfer
+        boolean is_excluded_from_calculation
+        text created_at
+        text updated_at
+    }
+
     bank_forecast_dismissals {
         integer id PK
         integer account_id FK "INDEX, CASCADE"
@@ -206,9 +229,12 @@ erDiagram
     groups ||--o{ spending_targets : "has many (CASCADE)"
     groups ||--o{ analytics_reports : "has many (CASCADE)"
     groups ||--o{ bank_forecast_manual_events : "has many (CASCADE)"
+    groups ||--o{ group_cash_flow_periods : "has many (CASCADE)"
+    group_cash_flow_periods ||--o{ group_cash_flow_items : "has many (CASCADE)"
     accounts ||--o{ group_accounts : "has many (CASCADE)"
     accounts ||--o{ transactions : "has many (CASCADE)"
     accounts ||--o{ transactions : "transfer target (SET NULL)"
+    transactions ||--o{ group_cash_flow_items : "has many (CASCADE)"
     accounts ||--o{ bank_forecast_dismissals : "has many (CASCADE)"
     accounts ||--o{ bank_forecast_manual_events : "has many (CASCADE)"
     institution_categories ||--o{ accounts : "has many (SET NULL)"
@@ -234,6 +260,9 @@ erDiagram
 | transactions                | transactions_date_idx                              | INDEX  | date                                      |
 | transactions                | transactions_account_id_idx                        | INDEX  | account_id                                |
 | cash_flow_periods           | cash_flow_periods_month_idx                        | UNIQUE | month                                     |
+| group_cash_flow_periods     | group_cash_flow_periods_group_month_idx            | UNIQUE | group_id, month                           |
+| group_cash_flow_items       | group_cash_flow_items_period_mf_idx                | UNIQUE | period_id, mf_id                          |
+| group_cash_flow_items       | group_cash_flow_items_mf_id_idx                    | INDEX  | mf_id                                     |
 | bank_forecast_dismissals    | bank_forecast_dismissals_candidate_idx             | UNIQUE | account_id, direction, recurring_identity |
 | bank_forecast_dismissals    | bank_forecast_dismissals_account_id_idx            | INDEX  | account_id                                |
 | bank_forecast_manual_events | bank_forecast_manual_events_group_account_date_idx | INDEX  | group_id, account_id, date                |
@@ -247,23 +276,26 @@ erDiagram
 
 ## ON DELETE Actions
 
-| Parent Table           | Child Table                 | Action   |
-| ---------------------- | --------------------------- | -------- |
-| accounts               | account_statuses            | CASCADE  |
-| accounts               | holdings                    | CASCADE  |
-| accounts               | transactions                | CASCADE  |
-| accounts               | transactions (transfer)     | SET NULL |
-| accounts               | bank_forecast_dismissals    | CASCADE  |
-| accounts               | bank_forecast_manual_events | CASCADE  |
-| accounts               | group_accounts              | CASCADE  |
-| groups                 | daily_snapshots             | CASCADE  |
-| groups                 | group_accounts              | CASCADE  |
-| groups                 | asset_history               | CASCADE  |
-| groups                 | spending_targets            | CASCADE  |
-| groups                 | analytics_reports           | CASCADE  |
-| groups                 | bank_forecast_manual_events | CASCADE  |
-| holdings               | holding_values              | CASCADE  |
-| daily_snapshots        | holding_values              | CASCADE  |
-| asset_history          | asset_history_categories    | CASCADE  |
-| institution_categories | accounts                    | SET NULL |
-| asset_categories       | holdings                    | SET NULL |
+| Parent Table            | Child Table                 | Action   |
+| ----------------------- | --------------------------- | -------- |
+| accounts                | account_statuses            | CASCADE  |
+| accounts                | holdings                    | CASCADE  |
+| accounts                | transactions                | CASCADE  |
+| accounts                | transactions (transfer)     | SET NULL |
+| accounts                | bank_forecast_dismissals    | CASCADE  |
+| accounts                | bank_forecast_manual_events | CASCADE  |
+| accounts                | group_accounts              | CASCADE  |
+| groups                  | daily_snapshots             | CASCADE  |
+| groups                  | group_accounts              | CASCADE  |
+| groups                  | asset_history               | CASCADE  |
+| groups                  | spending_targets            | CASCADE  |
+| groups                  | analytics_reports           | CASCADE  |
+| groups                  | bank_forecast_manual_events | CASCADE  |
+| groups                  | group_cash_flow_periods     | CASCADE  |
+| group_cash_flow_periods | group_cash_flow_items       | CASCADE  |
+| transactions            | group_cash_flow_items       | CASCADE  |
+| holdings                | holding_values              | CASCADE  |
+| daily_snapshots         | holding_values              | CASCADE  |
+| asset_history           | asset_history_categories    | CASCADE  |
+| institution_categories  | accounts                    | SET NULL |
+| asset_categories        | holdings                    | SET NULL |

@@ -2,10 +2,10 @@ import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Browser, BrowserContext } from "playwright";
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import {
+  ensureCurrentCashFlowView,
   scrapeCashFlowHistory,
   waitForCashFlowFetchApplied,
 } from "../../src/scrapers/cash-flow-history.js";
-import { ensureCurrentCashFlowView } from "../../src/scrapers/cash-flow.js";
 import {
   gotoHome,
   launchLoggedInContext,

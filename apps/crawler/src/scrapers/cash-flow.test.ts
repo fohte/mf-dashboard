@@ -1,11 +1,7 @@
 import type { Locator, Page, Response } from "playwright";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import {
-  getCashFlow,
-  isCurrentAccountingPeriod,
-  parseCashFlowMonthCsvHref,
-  parseCashFlowMonthHeader,
-} from "./cash-flow.js";
+import { isCurrentAccountingPeriod } from "./cash-flow-history.js";
+import { getCashFlow, parseCashFlowMonthCsvHref, parseCashFlowMonthHeader } from "./cash-flow.js";
 
 describe("parseCashFlowMonthHeader", () => {
   test.each([
