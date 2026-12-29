@@ -79,6 +79,12 @@ function defaultGroupNotFoundError(): Error {
   return error;
 }
 
+function defaultGroupListUnavailableError(): Error {
+  const error = new Error("Could not retrieve the group list for DEFAULT_GROUP_NAME");
+  error.name = "DefaultGroupListUnavailableError";
+  return error;
+}
+
 // ============================================================
 // Phase 1: Global Data (グループ選択なしでのみ取得)
 // ============================================================
@@ -311,6 +317,7 @@ export async function scrapeAllGroups(
       let allGroups: Group[];
       if (configuredGroupName) {
         allGroups = await getAllGroups(page);
+        if (allGroups.length === 0) throw defaultGroupListUnavailableError();
         const matchedGroup = allGroups.find((group) => group.name === configuredGroupName);
         if (!matchedGroup) throw defaultGroupNotFoundError();
         defaultGroup = { ...matchedGroup, isCurrent: true };

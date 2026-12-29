@@ -72,7 +72,7 @@ codex mcp add moneyforward --url http://localhost:3000/mcp
 - Financial tools: 口座・残高、取引履歴、保有資産、月次収支、カテゴリ別集計、資産推移、財務メトリクス
 - Analysis tools: 月次収支、支出比較、ポートフォリオリスク、貯蓄推移、収入安定性の分析
 
-すべての tool は呼び出し時点で選択中のグループを解決し、そのグループだけを照会する。MCP サーバーを再起動せずに選択グループを変更できる。MCP サーバーはデータを書き込む tool を公開しない。
+すべての tool は既定グループだけを照会する。crawler の `DEFAULT_GROUP_NAME` を設定すると、名前が完全一致するグループが既定グループになる。未設定時は呼び出し時点で Money Forward で選択中のグループを使う。MCP サーバーはデータを書き込む tool を公開しない。
 
 ## 開発
 

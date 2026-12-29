@@ -187,9 +187,10 @@ describe("runCrawler progress", () => {
   });
 
   test("グループ復元を完了してから成功通知を送る", async () => {
+    const originalGroup = { id: "group-a", name: "Group A", isCurrent: true };
     const dispose = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     vi.mocked(createGroupScope).mockResolvedValueOnce({
-      originalGroup: null,
+      originalGroup,
       [Symbol.asyncDispose]: dispose,
     });
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
@@ -200,6 +201,7 @@ describe("runCrawler progress", () => {
 
     await runCrawler(progress);
 
+    expect(runNotificationPhase).toHaveBeenCalledWith([], originalGroup);
     expect(dispose).toHaveBeenCalledOnce();
     expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(runNotificationPhase).mock.invocationCallOrder[0]!,

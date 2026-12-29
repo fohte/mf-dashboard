@@ -278,6 +278,12 @@ export function normalizeCrawlerError(error: unknown, fallbackCode: string): Cra
       message: "DEFAULT_GROUP_NAME に一致するグループがありません",
     };
   }
+  if (name === "DefaultGroupListUnavailableError") {
+    return {
+      code: "unknown_error",
+      message: "DEFAULT_GROUP_NAME の確認に必要なグループ一覧を取得できませんでした",
+    };
+  }
   if (fallbackCode === "auth_failed") {
     return { code: "auth_failed", message: "MoneyForward の認証に失敗しました" };
   }

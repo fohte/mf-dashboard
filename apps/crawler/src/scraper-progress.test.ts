@@ -191,6 +191,26 @@ describe("scraper progress", () => {
     );
   });
 
+  test("設定なしでは開始時に選択中のグループを既定グループと集計対象にする", async () => {
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+    const selectedGroup = { id: "group-a", name: "Group A", isCurrent: true };
+    vi.mocked(getCurrentGroup).mockResolvedValue(selectedGroup);
+    vi.mocked(getAllGroups).mockResolvedValue([selectedGroup]);
+
+    const result = await scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress, {
+      skipRefresh: true,
+    });
+
+    expect(result.defaultGroup).toEqual(selectedGroup);
+    expect(
+      result.groupDataList.find(({ group }) => group.id === selectedGroup.id)?.group.isCurrent,
+    ).toBe(true);
+  });
+
   test("指定グループが一覧にない場合は、全体データ取得前に名前を伏せて失敗する", async () => {
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
       id: "run-a",
@@ -237,6 +257,33 @@ describe("scraper progress", () => {
         step: "group_list",
         status: "failed",
         reason: expect.objectContaining({ code: "unknown_error" }),
+      }),
+    );
+    expect(clickRefreshButton).not.toHaveBeenCalled();
+  });
+
+  test("設定時に空のグループ一覧を取得した場合は一覧取得失敗として扱う", async () => {
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+    vi.mocked(getAllGroups).mockResolvedValueOnce([]);
+
+    await expect(
+      scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress, {
+        defaultGroupName: "Group C",
+      }),
+    ).rejects.toThrow("Could not retrieve the group list for DEFAULT_GROUP_NAME");
+
+    expect(progress.getState().timeline).toContainEqual(
+      expect.objectContaining({
+        step: "group_list",
+        status: "failed",
+        reason: expect.objectContaining({
+          code: "unknown_error",
+          message: "DEFAULT_GROUP_NAME の確認に必要なグループ一覧を取得できませんでした",
+        }),
       }),
     );
     expect(clickRefreshButton).not.toHaveBeenCalled();
