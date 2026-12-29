@@ -169,6 +169,126 @@ describe("scraper progress", () => {
     expect(switchGroup).not.toHaveBeenCalled();
   });
 
+  test("指定グループを完全一致で選び、集計対象と結果の既定グループにする", async () => {
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+    vi.mocked(getAllGroups).mockResolvedValue([
+      { id: "group-a", name: "Group B archive", isCurrent: false },
+      { id: "group-b", name: "Group B", isCurrent: false },
+    ]);
+
+    const result = await scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress, {
+      skipRefresh: true,
+      defaultGroupName: "Group B",
+    });
+
+    expect(result.defaultGroup).toEqual({ id: "group-b", name: "Group B", isCurrent: true });
+    expect(result.groupDataList.find(({ group }) => group.id === "group-b")?.group.isCurrent).toBe(
+      true,
+    );
+  });
+
+  test("設定なしでは開始時に選択中のグループを既定グループと集計対象にする", async () => {
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+    const selectedGroup = { id: "group-a", name: "Group A", isCurrent: true };
+    vi.mocked(getCurrentGroup).mockResolvedValue(selectedGroup);
+    vi.mocked(getAllGroups).mockResolvedValue([selectedGroup]);
+
+    const result = await scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress, {
+      skipRefresh: true,
+    });
+
+    expect(result.defaultGroup).toEqual(selectedGroup);
+    expect(
+      result.groupDataList.find(({ group }) => group.id === selectedGroup.id)?.group.isCurrent,
+    ).toBe(true);
+  });
+
+  test("指定グループが一覧にない場合は、全体データ取得前に名前を伏せて失敗する", async () => {
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+
+    await expect(
+      scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress, {
+        defaultGroupName: "Group C",
+      }),
+    ).rejects.toThrow("No group matches DEFAULT_GROUP_NAME");
+
+    expect(progress.getState().timeline).toContainEqual(
+      expect.objectContaining({
+        step: "group_list",
+        status: "failed",
+        reason: expect.objectContaining({
+          code: "unknown_error",
+          message: "DEFAULT_GROUP_NAME に一致するグループがありません",
+        }),
+      }),
+    );
+    expect(clickRefreshButton).not.toHaveBeenCalled();
+  });
+
+  test("グループ一覧を取得できない場合は取得エラーを保って失敗する", async () => {
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+    const error = new Error("Group list is unavailable");
+    vi.mocked(getAllGroups).mockRejectedValueOnce(error);
+
+    await expect(
+      scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress, {
+        defaultGroupName: "Group C",
+      }),
+    ).rejects.toBe(error);
+
+    expect(progress.getState().timeline).toContainEqual(
+      expect.objectContaining({
+        step: "group_list",
+        status: "failed",
+        reason: expect.objectContaining({ code: "unknown_error" }),
+      }),
+    );
+    expect(clickRefreshButton).not.toHaveBeenCalled();
+  });
+
+  test("設定時に空のグループ一覧を取得した場合は一覧取得失敗として扱う", async () => {
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+    vi.mocked(getAllGroups).mockResolvedValueOnce([]);
+
+    await expect(
+      scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress, {
+        defaultGroupName: "Group C",
+      }),
+    ).rejects.toThrow("Could not retrieve the group list for DEFAULT_GROUP_NAME");
+
+    expect(progress.getState().timeline).toContainEqual(
+      expect.objectContaining({
+        step: "group_list",
+        status: "failed",
+        reason: expect.objectContaining({
+          code: "unknown_error",
+          message: "DEFAULT_GROUP_NAME の確認に必要なグループ一覧を取得できませんでした",
+        }),
+      }),
+    );
+    expect(clickRefreshButton).not.toHaveBeenCalled();
+  });
+
   test("初期 group 切り替え失敗を一括更新 step に記録する", async () => {
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
       id: "run-a",
