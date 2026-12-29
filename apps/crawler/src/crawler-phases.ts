@@ -3,13 +3,13 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { analyzeFinancialData } from "@mf-dashboard/analytics";
 import { initDb, type Db } from "@mf-dashboard/db";
-import { buildAccountIdMap } from "@mf-dashboard/db/repository/accounts";
+import { hasGroupCashFlowPeriod } from "@mf-dashboard/db/repository/group-cash-flow";
 import { saveScrapedDataBatch } from "@mf-dashboard/db/repository/save-scraped-data";
 import {
   hasCashFlowPeriod,
-  saveTransactionsForMonths,
   type TransactionPeriodReplacement,
 } from "@mf-dashboard/db/repository/transactions";
+import type { GroupCashFlowPeriodReplacement } from "@mf-dashboard/db/types";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { loginWithAuthState } from "./auth/login.js";
 import { hasAuthState } from "./auth/state.js";
@@ -199,6 +199,7 @@ export async function runSavePhase(
   historyMonths: TransactionPeriodReplacement[] = [],
   cleanupGroupIds?: string[],
   institutionCategories?: ReadonlyMap<string, string>,
+  groupCashFlowPeriods: GroupCashFlowPeriodReplacement[] = [],
 ): Promise<number[]> {
   phase("Save");
   const noGroupData = scrapeResult.groupDataList.find((groupData) => isNoGroup(groupData.group.id));
@@ -241,6 +242,7 @@ export async function runSavePhase(
     fullData,
     groupOnlyData: groupOnlyScrapedData,
     historyMonths,
+    groupCashFlowPeriods,
     institutionCategories,
   });
 }
@@ -260,12 +262,16 @@ export async function runCashFlowHistoryPhase(
   config: Pick<CrawlerConfig, "isHistoryMode"> & { activeAccountingMonth?: string },
   categoryDecision: CategoryDecisionRuntime = { config: null, usage: { llmCallsUsed: 0 } },
   progress?: CrawlerProgressReporter,
-  publishHistory: (months: TransactionPeriodReplacement[]) => Promise<number[]> = async (
-    months,
-  ) => {
-    const accountIdMap = await buildAccountIdMap(db);
-    return saveTransactionsForMonths(db, months, accountIdMap);
-  },
+  publishHistory: (
+    months: TransactionPeriodReplacement[],
+    groupCashFlowPeriods: GroupCashFlowPeriodReplacement[],
+  ) => Promise<number[]> = async (months, groupCashFlowPeriods) =>
+    saveScrapedDataBatch(db, {
+      groupOnlyData: [],
+      historyMonths: months,
+      groupCashFlowPeriods,
+    }),
+  groupIds: string[] = [],
 ): Promise<void> {
   phase("Cash Flow History");
 
@@ -279,7 +285,12 @@ export async function runCashFlowHistoryPhase(
   if (config.isHistoryMode) {
     for (let i = 2; i < maxMonths; i++) {
       const month = getHistoryMonthFromAnchor(activeAccountingMonth, i);
-      if (!(await hasCashFlowPeriod(db, month))) {
+      const missingGroupPeriod = await Promise.all(
+        groupIds
+          .filter((groupId) => !isNoGroup(groupId))
+          .map((groupId) => hasGroupCashFlowPeriod(db, groupId, month).then((found) => !found)),
+      ).then((missingPeriods) => missingPeriods.some(Boolean));
+      if (!(await hasCashFlowPeriod(db, month)) || missingGroupPeriod) {
         monthsToFetch = i + 1;
       }
     }
@@ -368,6 +379,71 @@ export async function runCashFlowHistoryPhase(
       });
     }
 
+    const expectedMonths = historyResults.map(({ month }) => month);
+    const groupCashFlowPeriods: GroupCashFlowPeriodReplacement[] = [];
+    const targetGroupIds = [...new Set(groupIds.filter((groupId) => !isNoGroup(groupId)))];
+    let skippedGroupItems = 0;
+
+    for (const groupId of targetGroupIds) {
+      await switchGroup(page, groupId);
+      const groupHistoryResults = await scrapeCashFlowHistory(page, monthsToFetch);
+      if (
+        groupHistoryResults.length !== expectedMonths.length ||
+        groupHistoryResults.some(({ month }, index) => month !== expectedMonths[index])
+      ) {
+        throw new Error("Group cash flow months did not match the no-group view");
+      }
+
+      for (const [index, { month, data: groupCashFlow }] of groupHistoryResults.entries()) {
+        const noGroupMonth = historyResults[index]?.data;
+        if (!noGroupMonth) throw new Error("No-group cash flow month was not available");
+
+        const noGroupMfIds = new Set(noGroupMonth.items.map(({ mfId }) => mfId));
+        const matchedItems = groupCashFlow.items.filter((item) => {
+          if (noGroupMfIds.has(item.mfId)) return true;
+          skippedGroupItems += 1;
+          return false;
+        });
+        const matchedCashFlow = { ...groupCashFlow, items: matchedItems };
+        const categorizedCashFlow = categoryDecision.config
+          ? await categorizeCashFlowMonth({
+              page,
+              db,
+              cashFlow: matchedCashFlow,
+              config: categoryDecision.config,
+              usage: categoryDecision.usage,
+            })
+          : matchedCashFlow;
+        const periodStart = categorizedCashFlow.periodStart ?? noGroupMonth.periodStart;
+        const periodEnd = categorizedCashFlow.periodEnd ?? noGroupMonth.periodEnd;
+        if (!periodStart || !periodEnd) {
+          throw new Error("Group cash flow period range was not available");
+        }
+
+        groupCashFlowPeriods.push({
+          groupId,
+          month,
+          periodStart,
+          periodEnd,
+          isComplete: categorizedCashFlow.isComplete === true,
+          items: categorizedCashFlow.items.map(
+            ({ mfId, type, category, subCategory, isTransfer, isExcludedFromCalculation }) => ({
+              mfId,
+              type,
+              category,
+              subCategory,
+              isTransfer,
+              isExcludedFromCalculation,
+            }),
+          ),
+        });
+      }
+    }
+
+    if (skippedGroupItems > 0) {
+      warn(`Skipped ${skippedGroupItems} group cash flow items absent from the no-group view`);
+    }
+
     const savedCounts = await publishHistory(
       preparedMonths.map(({ dateRange, isComplete, items, month }) => ({
         dateRange,
@@ -375,6 +451,7 @@ export async function runCashFlowHistoryPhase(
         items,
         month,
       })),
+      groupCashFlowPeriods,
     );
     for (const [index, { month, stepId }] of preparedMonths.entries()) {
       log(`  ${month}: saved ${savedCounts[index] ?? 0} transactions`);

@@ -95,6 +95,8 @@ describe("verifyCashFlowRowsComplete", () => {
 
 describe("scrapeCashFlowHistory", () => {
   test("前月 navigation の失敗を対象月の callback に通知する", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-17T03:00:00.000Z"));
     const detailTable = {
       waitFor: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
     } as unknown as Locator;
@@ -152,11 +154,17 @@ describe("scrapeCashFlowHistory", () => {
     } as unknown as Page;
     const onMonthFailure = vi.fn<(month: string, error: unknown) => void>();
 
-    await expect(scrapeCashFlowHistory(page, 2, { onMonthFailure })).rejects.toThrow(/Timeout/);
-    expect(onMonthFailure).toHaveBeenCalledWith("2026-07", expect.any(Error));
+    try {
+      await expect(scrapeCashFlowHistory(page, 2, { onMonthFailure })).rejects.toThrow(/Timeout/);
+      expect(onMonthFailure).toHaveBeenCalledWith("2026-07", expect.any(Error));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("前月レスポンス本文の受信失敗を履歴末尾として扱わない", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-17T03:00:00.000Z"));
     const self = <T extends object>(value: T): T & { first: () => T } =>
       Object.assign(value, { first: () => value });
     const csvLink = self({
@@ -205,10 +213,14 @@ describe("scrapeCashFlowHistory", () => {
     } as unknown as Page;
     const onMonthFailure = vi.fn<(month: string, error: unknown) => void>();
 
-    await expect(scrapeCashFlowHistory(page, 2, { onMonthFailure })).rejects.toThrow(
-      "response body failed",
-    );
-    expect(onMonthFailure).toHaveBeenCalledWith("2026-07", expect.any(Error));
+    try {
+      await expect(scrapeCashFlowHistory(page, 2, { onMonthFailure })).rejects.toThrow(
+        "response body failed",
+      );
+      expect(onMonthFailure).toHaveBeenCalledWith("2026-07", expect.any(Error));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("IDのない取引行をselectorで除外せず月次抽出を失敗させる", async () => {

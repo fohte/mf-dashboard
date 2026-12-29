@@ -8,6 +8,7 @@
     "./schema": "./src/schema/schema.ts",
     "./repository/save-scraped-data": "./src/repositories/save-scraped-data.ts",
     "./repository/transactions": "./src/repositories/transactions.ts",
+    "./repository/group-cash-flow": "./src/repositories/group-cash-flow.ts",
     "./repository/summaries": "./src/repositories/summaries.ts",
     "./repository/accounts": "./src/repositories/accounts.ts",
     "./repository/groups": "./src/repositories/groups.ts",

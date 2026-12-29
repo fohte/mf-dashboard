@@ -32,7 +32,10 @@ vi.mock("./crawler-phases.js", () => ({
   runScrapePhase: vi.fn<() => void>(),
   runSetupPhase: vi.fn<() => void>(),
 }));
-vi.mock("./scrapers/group.js", () => ({ createGroupScope: vi.fn<() => void>() }));
+vi.mock("./scrapers/group.js", () => ({
+  createGroupScope: vi.fn<() => void>(),
+  isNoGroup: (groupId: string) => groupId === "0",
+}));
 vi.mock("./web-refresh.js", () => ({ notifyWebRefresh: vi.fn<() => void>() }));
 
 let tempDir: string;
@@ -69,7 +72,7 @@ beforeEach(async () => {
   vi.mocked(runCashFlowHistoryPhase).mockImplementation(
     async (_db, _page, _config, _categoryDecision, _progress, publishHistory) => {
       if (!publishHistory) throw new Error("publishHistory is required");
-      await publishHistory([]);
+      await publishHistory([], []);
     },
   );
   vi.mocked(runScrapePhase).mockImplementation(async (_page, _config, progress) => {
@@ -182,6 +185,7 @@ describe("runCrawler progress", () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
+      [],
     );
     expect(runAnalyticsPhase).toHaveBeenCalledOnce();
   });
@@ -267,7 +271,7 @@ describe("runCrawler progress", () => {
     vi.mocked(runCashFlowHistoryPhase).mockImplementation(
       async (_db, _page, _config, _categoryDecision, _progress, publishHistory) => {
         if (!publishHistory) throw new Error("publishHistory is required");
-        await publishHistory(historyMonths);
+        await publishHistory(historyMonths, []);
       },
     );
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
@@ -286,6 +290,7 @@ describe("runCrawler progress", () => {
       historyMonths,
       undefined,
       new Map([["account-a", "銀行"]]),
+      [],
     );
   });
 });

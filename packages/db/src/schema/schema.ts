@@ -216,6 +216,50 @@ export const cashFlowPeriods = sqliteTable(
   (table) => [uniqueIndex("cash_flow_periods_month_idx").on(table.month)],
 );
 
+export const groupCashFlowPeriods = sqliteTable(
+  "group_cash_flow_periods",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    groupId: text("group_id")
+      .notNull()
+      .references(() => groups.id, { onDelete: "cascade" }),
+    month: text("month").notNull(),
+    periodStart: text("period_start").notNull(),
+    periodEnd: text("period_end").notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("group_cash_flow_periods_group_month_idx").on(table.groupId, table.month),
+  ],
+);
+
+export const groupCashFlowItems = sqliteTable(
+  "group_cash_flow_items",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    periodId: integer("period_id")
+      .notNull()
+      .references(() => groupCashFlowPeriods.id, { onDelete: "cascade" }),
+    mfId: text("mf_id")
+      .notNull()
+      .references(() => transactions.mfId, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    category: text("category"),
+    subCategory: text("sub_category"),
+    isTransfer: integer("is_transfer", { mode: "boolean" }).notNull(),
+    isExcludedFromCalculation: integer("is_excluded_from_calculation", {
+      mode: "boolean",
+    }).notNull(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("group_cash_flow_items_period_mf_idx").on(table.periodId, table.mfId),
+    index("group_cash_flow_items_mf_id_idx").on(table.mfId),
+  ],
+);
+
 export const bankForecastDismissals = sqliteTable(
   "bank_forecast_dismissals",
   {

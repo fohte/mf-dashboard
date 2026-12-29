@@ -28,6 +28,7 @@ export async function createTestDb(url = ":memory:"): Promise<Db> {
  */
 export async function resetTestDb(db: Db): Promise<void> {
   // FK の依存順に削除
+  await db.delete(schema.groupCashFlowPeriods).run();
   await db.delete(schema.holdingValues).run();
   await db.delete(schema.dailySnapshots).run();
   await db.delete(schema.holdings).run();
