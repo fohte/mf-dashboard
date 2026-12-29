@@ -205,7 +205,13 @@ describe("runCrawler progress", () => {
 
     await runCrawler(progress);
 
-    expect(runNotificationPhase).toHaveBeenCalledWith([], originalGroup);
+    expect(runNotificationPhase).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ group: expect.objectContaining({ id: "0" }) }),
+        expect.objectContaining({ group: expect.objectContaining({ id: "group-a" }) }),
+      ]),
+      originalGroup,
+    );
     expect(dispose).toHaveBeenCalledOnce();
     expect(dispose.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(runNotificationPhase).mock.invocationCallOrder[0]!,
