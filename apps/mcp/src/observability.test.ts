@@ -1,4 +1,10 @@
+import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const requireFromApplication = createRequire(import.meta.url);
+const requireFromServiceKit = createRequire(
+  requireFromApplication.resolve("@fohte/service-kit/package.json"),
+);
 
 const mocks = vi.hoisted(() => ({
   captureException: vi.fn<(error: unknown) => void>(),
@@ -25,6 +31,13 @@ const { captureExceptionOnce, initializeObservability, sanitizeSentryEvent } =
 describe("MCP observability", () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.unstubAllEnvs());
+
+  it("uses the same Sentry SDK version as service-kit", () => {
+    const applicationVersion = requireFromApplication("@sentry/node/package.json").version;
+    const serviceKitVersion = requireFromServiceKit("@sentry/node/package.json").version;
+
+    expect(applicationVersion).toBe(serviceKitVersion);
+  });
 
   it("truncates exception messages to their first line", () => {
     const cause = new TypeError("cause first line\ncause detail");
