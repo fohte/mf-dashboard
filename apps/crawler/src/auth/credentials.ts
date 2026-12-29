@@ -20,7 +20,7 @@ async function getOpClient(): Promise<Client> {
   const token = process.env.OP_SERVICE_ACCOUNT_TOKEN;
   if (!token) {
     error("OP_SERVICE_ACCOUNT_TOKEN が設定されていません");
-    process.exit(1);
+    throw new Error("OP_SERVICE_ACCOUNT_TOKEN is not configured");
   }
 
   debug("1Password SDK クライアントを初期化しています...");

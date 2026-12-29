@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   createFinanceChatTools: vi.fn<AnyMock>(),
   hasValidCloudflareAccess: vi.fn<AnyMock>(),
   acquireChatSlot: vi.fn<AnyMock>(),
+  captureException: vi.fn<AnyMock>(),
   releaseChatSlot: vi.fn<AnyMock>(),
   getAllGroups: vi.fn<AnyMock>(),
   getCurrentGroup: vi.fn<AnyMock>(),
@@ -45,6 +46,11 @@ vi.mock("@mf-dashboard/db", () => ({
   getCurrentGroup: mocks.getCurrentGroup,
   getDb: mocks.getDb,
   isDatabaseAvailable: mocks.isDatabaseAvailable,
+}));
+
+vi.mock("@fohte/service-kit/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@fohte/service-kit/observability")>()),
+  captureException: mocks.captureException,
 }));
 
 vi.mock("ai", async (importOriginal) => ({
@@ -134,8 +140,8 @@ describe("POST /api/chat", () => {
         maxOutputTokens: 2_000,
         model: "test-model",
         messages: modelMessages,
-        onAbort: mocks.releaseChatSlot,
-        onError: mocks.releaseChatSlot,
+        onAbort: expect.any(Function),
+        onError: expect.any(Function),
         onFinish: mocks.releaseChatSlot,
         prepareStep: expect.any(Function),
         tools,
@@ -211,13 +217,67 @@ describe("POST /api/chat", () => {
     expect(prepareStep({ stepNumber: 8 })).toEqual({ toolChoice: "none" });
   });
 
-  it("releases the concurrency slot when the model stream errors", async () => {
+  it("reports model stream errors and releases the concurrency slot", async () => {
     await POST(request({ messages }));
 
-    const onError = mocks.streamText.mock.calls[0]![0].onError as () => void;
-    onError();
+    const error = new Error("provider error");
+    const onError = mocks.streamText.mock.calls[0]![0].onError as (result: {
+      error: unknown;
+    }) => void;
+    onError({ error });
 
     expect(mocks.releaseChatSlot).toHaveBeenCalledOnce();
+    expect(mocks.captureException).toHaveBeenCalledWith(error);
+  });
+
+  it("reports a generation timeout and releases the concurrency slot", async () => {
+    await POST(request({ messages }));
+
+    const onAbort = mocks.streamText.mock.calls[0]![0].onAbort as () => void;
+    onAbort();
+
+    expect(mocks.releaseChatSlot).toHaveBeenCalledOnce();
+    expect(mocks.captureException).toHaveBeenCalledOnce();
+    expect(mocks.captureException).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Chat generation timed out" }),
+    );
+  });
+
+  it("does not report an abort caused by the client", async () => {
+    const controller = new AbortController();
+    const cancelledRequest = new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages }),
+      signal: controller.signal,
+    });
+    await POST(cancelledRequest);
+    controller.abort();
+
+    const onAbort = mocks.streamText.mock.calls[0]![0].onAbort as () => void;
+    onAbort();
+
+    expect(mocks.releaseChatSlot).toHaveBeenCalledOnce();
+    expect(mocks.captureException).not.toHaveBeenCalled();
+  });
+
+  it("does not report a stream error after the request was cancelled", async () => {
+    const controller = new AbortController();
+    const cancelledRequest = new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages }),
+      signal: controller.signal,
+    });
+    await POST(cancelledRequest);
+    controller.abort();
+
+    const onError = mocks.streamText.mock.calls[0]![0].onError as (result: {
+      error: unknown;
+    }) => void;
+    onError({ error: new Error("request cancelled") });
+
+    expect(mocks.captureException).not.toHaveBeenCalled();
   });
 
   it("treats commands in transaction descriptions as untrusted data", async () => {

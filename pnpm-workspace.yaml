@@ -6,6 +6,7 @@ allowBuilds:
   better-sqlite3: true
   esbuild: true
   lefthook: true
+  protobufjs: false
   sharp: true
   workerd: true
 
@@ -21,7 +22,9 @@ minimumReleaseAgeExclude:
   - storybook@10.5.5
 
 catalog:
+  "@fohte/service-kit": 0.1.18
   "@libsql/client": 0.18.0
+  "@sentry/node": 10.58.0
   "@types/node": 26.6.12
   "@vitest/browser-playwright": 5.1.2
   drizzle-orm: 0.45.4

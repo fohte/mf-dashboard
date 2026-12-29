@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { sendDiscordNotification } from "./discord.js";
+import { sendDiscordErrorNotification, sendDiscordNotification } from "./discord.js";
 import {
   buildNotificationPayload,
   selectNotificationGroup,
+  sendFailureNotifications,
   sendSuccessNotifications,
 } from "./notification.js";
+import { captureExceptionOnce } from "./observability.js";
 import type { GroupData } from "./scraper.js";
-import { sendSlackNotification } from "./slack.js";
+import { sendErrorNotification, sendSlackNotification } from "./slack.js";
 
 vi.mock("./discord.js", () => ({
   sendDiscordNotification: vi.fn<() => Promise<void>>(),
@@ -16,10 +18,15 @@ vi.mock("./slack.js", () => ({
   sendSlackNotification: vi.fn<() => Promise<void>>(),
   sendErrorNotification: vi.fn<() => Promise<void>>(),
 }));
+vi.mock("./observability.js", () => ({
+  captureExceptionOnce: vi.fn<() => void>(),
+}));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(sendErrorNotification).mockResolvedValue(undefined);
   vi.mocked(sendSlackNotification).mockResolvedValue(undefined);
+  vi.mocked(sendDiscordErrorNotification).mockResolvedValue(undefined);
   vi.mocked(sendDiscordNotification).mockResolvedValue(undefined);
 });
 
@@ -127,5 +134,19 @@ describe("sendSuccessNotifications", () => {
       sendSuccessNotifications([makeGroupData("group-a", "Group A")], null),
     ).rejects.toBe(failure);
     expect(sendDiscordNotification).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("sendFailureNotifications", () => {
+  test("reports failures from both notification channels", async () => {
+    const slackFailure = new Error("Slack delivery failed");
+    const discordFailure = new Error("Discord delivery failed");
+    vi.mocked(sendErrorNotification).mockRejectedValueOnce(slackFailure);
+    vi.mocked(sendDiscordErrorNotification).mockRejectedValueOnce(discordFailure);
+
+    await sendFailureNotifications(new Error("crawler failed"));
+
+    expect(captureExceptionOnce).toHaveBeenNthCalledWith(1, slackFailure);
+    expect(captureExceptionOnce).toHaveBeenNthCalledWith(2, discordFailure);
   });
 });

@@ -34,6 +34,7 @@ import {
 import { runHooks } from "./hooks/runner.js";
 import { debug, error, info, log, phase, warn } from "./logger.js";
 import { sendFailureNotifications, sendSuccessNotifications } from "./notification.js";
+import { captureExceptionOnce } from "./observability.js";
 import { scrapeAllGroups, type GroupData, type ScrapeResult } from "./scraper.js";
 import { scrapeCashFlowHistory } from "./scrapers/cash-flow-history.js";
 import { isNoGroup, switchGroup, NO_GROUP_ID } from "./scrapers/group.js";
@@ -526,6 +527,7 @@ export async function runNotificationPhase(
     return null;
   } catch (err) {
     error("Failed to send notification:", err);
+    captureExceptionOnce(err);
     return err instanceof Error ? err : new Error(String(err));
   }
 }
@@ -551,6 +553,7 @@ export async function handleCrawlerFailure(
     await sendFailureNotifications(errorForNotification);
   } catch (notificationError) {
     error("Failed to send error notification:", notificationError);
+    captureExceptionOnce(notificationError);
   }
 }
 

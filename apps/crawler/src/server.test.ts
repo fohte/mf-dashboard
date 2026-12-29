@@ -3,12 +3,18 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CrawlerAlreadyRunningError, type CrawlerRunState } from "./crawler-run-lock.js";
+import { captureExceptionOnce } from "./observability.js";
 import {
   createCrawlerTriggerServer,
   listenCrawlerTriggerServer,
   recordManualRunFailure,
   shouldNotifyCrawlerStateChange,
 } from "./server.js";
+
+vi.mock("./observability.js", () => ({
+  captureExceptionOnce: vi.fn<() => void>(),
+  initializeObservability: vi.fn<() => void>(),
+}));
 
 const runningState: CrawlerRunState = {
   running: true,
@@ -30,6 +36,7 @@ let server: Server | null = null;
 const originalRefreshToken = process.env.REFRESH_TOKEN;
 
 beforeEach(() => {
+  vi.clearAllMocks();
   process.env.REFRESH_TOKEN = "refresh-token";
 });
 
@@ -82,6 +89,7 @@ describe("crawler trigger server", () => {
 
     await expect(recordManualRunFailure(progress)).resolves.toBeUndefined();
     expect(progress.finish).toHaveBeenCalledWith("failed");
+    expect(captureExceptionOnce).toHaveBeenCalledOnce();
   });
 
   test("returns crawler status", async () => {
@@ -199,9 +207,11 @@ describe("crawler trigger server", () => {
     const res = await fetch(`${baseUrl}/events`, { headers: authorizationHeaders });
     const reader = res.body!.getReader();
     await reader.read();
-    reportWatcherError?.(new Error("watch failed"));
+    const error = new Error("watch failed");
+    reportWatcherError?.(error);
 
     await vi.waitFor(() => expect(stopWatching).toHaveBeenCalledTimes(1));
+    expect(captureExceptionOnce).toHaveBeenCalledWith(error);
   });
 
   test("starts a manual run", async () => {
@@ -231,6 +241,7 @@ describe("crawler trigger server", () => {
 
     expect(res.status).toBe(409);
     await expect(res.json()).resolves.toEqual(runningState);
+    expect(captureExceptionOnce).not.toHaveBeenCalled();
   });
 
   test("rejects a manual run without the shared token", async () => {

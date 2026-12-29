@@ -20,6 +20,7 @@ import {
   type CrawlerProgressReporter,
 } from "./crawler-progress.js";
 import { error, info, warn } from "./logger.js";
+import { captureExceptionOnce } from "./observability.js";
 import { createGroupScope, isNoGroup } from "./scrapers/group.js";
 import { notifyWebRefresh } from "./web-refresh.js";
 
@@ -131,10 +132,12 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
         normalizeCrawlerError(err, "web_cache_refresh_failed"),
       );
       error("Failed to refresh web cache:", err);
+      captureExceptionOnce(err);
     }
 
     info("Completed!");
   } catch (err) {
+    captureExceptionOnce(err);
     await handleCrawlerFailure(err, runtime?.page, config);
     throw err;
   } finally {

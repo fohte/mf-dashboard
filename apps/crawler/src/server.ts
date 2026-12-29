@@ -14,9 +14,12 @@ import {
 } from "./crawler-run-lock.js";
 import { getCrawlerRunStatePath } from "./crawler-run-state.js";
 import { error, info } from "./logger.js";
+import { captureExceptionOnce, initializeObservability } from "./observability.js";
 
 const DEFAULT_PORT = 8766;
 const DEFAULT_HOST = "127.0.0.1";
+
+initializeObservability();
 
 interface CrawlerTriggerServerOptions {
   getState?: () => Promise<CrawlerRunState>;
@@ -31,6 +34,7 @@ export async function recordManualRunFailure(progress: ProgressReporter): Promis
     await progress.finish("failed");
   } catch (err) {
     error("Failed to record manual crawler failure:", err);
+    captureExceptionOnce(err);
   }
 }
 
@@ -155,11 +159,13 @@ async function streamCrawlerState(
     () => {
       void sendLatestState().catch((err) => {
         error("Failed to stream crawler state:", err);
+        captureExceptionOnce(err);
         response.destroy(err instanceof Error ? err : undefined);
       });
     },
     (err) => {
       error("Failed to stream crawler state:", err);
+      captureExceptionOnce(err);
       response.destroy(err);
     },
   );
@@ -178,6 +184,7 @@ async function streamCrawlerState(
     if (closed) return;
     void sendLatestState().catch((err) => {
       error("Failed to stream crawler heartbeat state:", err);
+      captureExceptionOnce(err);
       response.destroy(err instanceof Error ? err : undefined);
     });
   }, 15_000);
@@ -187,6 +194,7 @@ async function streamCrawlerState(
     await sendLatestState();
   } catch (err) {
     error("Failed to stream initial crawler state:", err);
+    captureExceptionOnce(err);
     close();
     response.destroy(err instanceof Error ? err : undefined);
   }
@@ -214,11 +222,13 @@ export async function startCrawlerRun(): Promise<CrawlerRunState> {
     } catch (err) {
       await recordManualRunFailure(progress);
       error("Manual crawler run failed:", err);
+      captureExceptionOnce(err);
     } finally {
       await lock.release();
     }
   })().catch((err) => {
     error("Manual crawler run finalization failed:", err);
+    captureExceptionOnce(err);
   });
 
   return { ...progress.getState(), running: true, pid: lock.record.pid };
@@ -287,6 +297,7 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
       json(response, 404, { error: "not found" });
     } catch (err) {
       error("Crawler trigger request failed:", err);
+      captureExceptionOnce(err);
       json(response, 500, { error: "internal server error" });
       return;
     }

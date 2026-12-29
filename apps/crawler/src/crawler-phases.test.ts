@@ -9,7 +9,9 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { categorizeCashFlowMonth } from "./category-decision/categorize-cash-flow.js";
 import {
   getDebugScreenshotPath,
+  handleCrawlerFailure,
   loadCrawlerConfig,
+  runNotificationPhase,
   runCashFlowHistoryPhase,
   runInstitutionCategoryPhase,
   runSavePhase,
@@ -20,6 +22,8 @@ import { createCrawlerProgressReporter } from "./crawler-progress.js";
 import { buildGroupOnlyScrapedData, buildScrapedData } from "./data-builder.js";
 import { getHistoryMaxMonths } from "./history-months.js";
 import { warn } from "./logger.js";
+import { sendFailureNotifications, sendSuccessNotifications } from "./notification.js";
+import { captureExceptionOnce } from "./observability.js";
 import { scrapeAllGroups, type ScrapeResult } from "./scraper.js";
 import { scrapeCashFlowHistory } from "./scrapers/cash-flow-history.js";
 import { switchGroup } from "./scrapers/group.js";
@@ -27,6 +31,11 @@ import { scrapeInstitutionCategories } from "./scrapers/institution-categories.j
 
 vi.mock("./category-decision/categorize-cash-flow.js", () => ({
   categorizeCashFlowMonth: vi.fn<() => Promise<CashFlowSummary>>(),
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:fs/promises")>()),
+  mkdir: vi.fn<typeof import("node:fs/promises").mkdir>(),
 }));
 
 vi.mock("./data-builder.js", () => ({
@@ -41,6 +50,15 @@ vi.mock("./logger.js", () => ({
   log: vi.fn<(...args: unknown[]) => void>(),
   phase: vi.fn<(...args: unknown[]) => void>(),
   warn: vi.fn<(...args: unknown[]) => void>(),
+}));
+
+vi.mock("./notification.js", () => ({
+  sendFailureNotifications: vi.fn<() => Promise<void>>(),
+  sendSuccessNotifications: vi.fn<() => Promise<void>>(),
+}));
+
+vi.mock("./observability.js", () => ({
+  captureExceptionOnce: vi.fn<() => void>(),
 }));
 
 vi.mock("@mf-dashboard/db/repository/accounts", () => ({
@@ -156,6 +174,8 @@ function scrapeResult(cashFlowSummary: CashFlowSummary): ScrapeResult {
 }
 
 beforeEach(() => {
+  vi.mocked(captureExceptionOnce).mockClear();
+  vi.mocked(sendFailureNotifications).mockReset().mockResolvedValue(undefined);
   vi.mocked(categorizeCashFlowMonth).mockReset();
   vi.mocked(warn).mockReset();
   vi.mocked(buildScrapedData).mockClear();
@@ -291,6 +311,32 @@ describe("getDebugScreenshotPath", () => {
     expect(getDebugScreenshotPath(1234567890, debugDir)).toBe(
       path.join(debugDir, "error-1234567890.png"),
     );
+  });
+});
+
+describe("runNotificationPhase", () => {
+  test("reports a failure that the notification phase handles", async () => {
+    const failure = new Error("notification unavailable");
+    vi.mocked(sendSuccessNotifications).mockRejectedValueOnce(failure);
+
+    await expect(runNotificationPhase([], null)).resolves.toBe(failure);
+
+    expect(captureExceptionOnce).toHaveBeenCalledWith(failure);
+  });
+});
+
+describe("handleCrawlerFailure", () => {
+  test("does not report a debug screenshot failure as a second crawler failure", async () => {
+    const primaryFailure = new Error("crawler failed");
+    const screenshotFailure = new Error("screenshot unavailable");
+    const page = {
+      screenshot: vi.fn<() => Promise<Buffer>>().mockRejectedValue(screenshotFailure),
+    };
+
+    await handleCrawlerFailure(primaryFailure, page as never, { isDebug: true });
+
+    expect(sendFailureNotifications).toHaveBeenCalledWith(primaryFailure);
+    expect(captureExceptionOnce).not.toHaveBeenCalled();
   });
 });
 

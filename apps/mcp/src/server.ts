@@ -4,12 +4,20 @@ import type { Db } from "@mf-dashboard/db";
 import { getCurrentGroup } from "@mf-dashboard/db/queries/groups";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ZodObject, ZodRawShape } from "zod";
+import { captureExceptionOnce } from "./observability.js";
 
 type AnalyticsTool = {
   description: string;
   inputSchema: ZodObject<ZodRawShape>;
   execute: (input: Record<string, unknown>) => Promise<unknown>;
 };
+
+export class NoCurrentGroupError extends Error {
+  constructor() {
+    super("No current group found in database. No data yet: run the crawler first.");
+    this.name = "NoCurrentGroupError";
+  }
+}
 
 function createAnalyticsTools(db: Db, groupId: string) {
   return {
@@ -29,7 +37,7 @@ async function getRequiredCurrentGroup(db: Db) {
   });
 
   if (!group) {
-    throw new Error("No current group found in database. No data yet: run the crawler first.");
+    throw new NoCurrentGroupError();
   }
 
   return group;
@@ -53,23 +61,28 @@ export function createMcpServer(db: Db, initialGroupId: string) {
         annotations: { readOnlyHint: true, destructiveHint: false },
       },
       async (input) => {
-        const group = await getRequiredCurrentGroup(db);
-        const currentTools = createAnalyticsTools(db, group.id) as unknown as Record<
-          string,
-          AnalyticsTool
-        >;
-        const currentTool = currentTools[name];
+        try {
+          const group = await getRequiredCurrentGroup(db);
+          const currentTools = createAnalyticsTools(db, group.id) as unknown as Record<
+            string,
+            AnalyticsTool
+          >;
+          const currentTool = currentTools[name];
 
-        if (!currentTool) {
-          throw new Error(`Tool no longer available: ${name}`);
+          if (!currentTool) {
+            throw new Error(`Tool no longer available: ${name}`);
+          }
+
+          const result = await currentTool.execute(input);
+          const text = JSON.stringify(result, null, 2) ?? "null";
+
+          return {
+            content: [{ type: "text", text }],
+          };
+        } catch (error) {
+          if (!(error instanceof NoCurrentGroupError)) captureExceptionOnce(error);
+          throw error;
         }
-
-        const result = await currentTool.execute(input);
-        const text = JSON.stringify(result, null, 2) ?? "null";
-
-        return {
-          content: [{ type: "text", text }],
-        };
       },
     );
   }

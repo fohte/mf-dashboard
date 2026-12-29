@@ -18,11 +18,6 @@ vi.mock("@1password/sdk", () => ({
   createClient: mockCreateClient,
 }));
 
-// Mock process.exit
-vi.spyOn(process, "exit").mockImplementation(() => {
-  throw new Error("process.exit called");
-});
-
 import { getCredentials, getOTP, _resetOpClient } from "./credentials.js";
 
 describe("credentials", () => {
@@ -68,11 +63,11 @@ describe("credentials", () => {
       await expect(getCredentials()).rejects.toThrow("Failed to get credentials from 1Password");
     });
 
-    test("exits when OP_SERVICE_ACCOUNT_TOKEN is not set", async () => {
+    test("throws when OP_SERVICE_ACCOUNT_TOKEN is not set", async () => {
       delete process.env.OP_SERVICE_ACCOUNT_TOKEN;
       _resetOpClient();
 
-      await expect(getCredentials()).rejects.toThrow("process.exit called");
+      await expect(getCredentials()).rejects.toThrow("OP_SERVICE_ACCOUNT_TOKEN is not configured");
     });
   });
 
