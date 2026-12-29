@@ -110,7 +110,7 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
     const notificationStep = await progress.startStep(CRAWLER_STEPS.notification);
     const notificationFailure = await runNotificationPhase(
       scrapeResult.groupDataList,
-      originalGroup,
+      config.defaultGroupName ? scrapeResult.defaultGroup : originalGroup,
     );
     if (notificationFailure) {
       await progress.warnStep(
