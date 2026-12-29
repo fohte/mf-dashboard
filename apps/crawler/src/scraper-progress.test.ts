@@ -217,28 +217,26 @@ describe("scraper progress", () => {
     expect(clickRefreshButton).not.toHaveBeenCalled();
   });
 
-  test("指定時にグループ一覧を取得できない場合も同じエラーで失敗する", async () => {
+  test("グループ一覧を取得できない場合は取得エラーを保って失敗する", async () => {
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
       id: "run-a",
       source: "test",
       startedAt: "2026-07-01T00:00:00.000Z",
     });
-    vi.mocked(getAllGroups).mockRejectedValueOnce(new Error("Group C is unavailable"));
+    const error = new Error("Group list is unavailable");
+    vi.mocked(getAllGroups).mockRejectedValueOnce(error);
 
     await expect(
       scrapeAllGroups({} as Parameters<typeof scrapeAllGroups>[0], progress, {
         defaultGroupName: "Group C",
       }),
-    ).rejects.toThrow("No group matches DEFAULT_GROUP_NAME");
+    ).rejects.toBe(error);
 
     expect(progress.getState().timeline).toContainEqual(
       expect.objectContaining({
         step: "group_list",
         status: "failed",
-        reason: expect.objectContaining({
-          code: "unknown_error",
-          message: "DEFAULT_GROUP_NAME に一致するグループがありません",
-        }),
+        reason: expect.objectContaining({ code: "unknown_error" }),
       }),
     );
     expect(clickRefreshButton).not.toHaveBeenCalled();

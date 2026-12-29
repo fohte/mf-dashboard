@@ -125,7 +125,9 @@ DASHBOARD_URL=https://dashboard.example.com
 | `DISCORD_WEBHOOK_URL` / `DISCORD_AVATAR_URL` | 任意 | 通知を有効にするとき | Discord通知                                                                      |
 | `HOST_UID` / `HOST_GID`                      | 任意 | Compose起動前        | Linuxで`./data`とTunnel tokenを所有するユーザーのUIDとGID。既定値は`1000:1000`   |
 | `AUTH_STATE_PATH`                            | 任意 | ローカル実行時       | ローカル実行時のブラウザーセッション保存先。Docker Composeでは設定しない         |
-| `DEFAULT_GROUP_NAME`                         | 任意 | crawler実行前        | Money Forwardのグループ名。完全一致するグループを既定値と通知先に使う            |
+| `DEFAULT_GROUP_NAME`                         | 任意 | crawler 実行前       | Money Forward のグループ名。グループ名を完全一致で指定する                       |
+
+指定したグループはダッシュボードの既定グループと成功通知の対象になります。設定を省略すると crawl 開始時に Money Forward で選択中のグループを使います。グループ一覧を取得できない場合、または指定したグループ名が一覧にない場合は crawl が失敗します。
 
 Linuxでは`id -u`と`id -g`で値を確認し、`1000:1000`と異なる場合は`.env`の`HOST_UID`と`HOST_GID`へ設定する。web、crawler、cloudflaredが同じUID/GIDで動作し、`./data`とowner-read-onlyのTunnel tokenへ必要な範囲だけアクセスする。
 

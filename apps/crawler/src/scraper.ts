@@ -310,11 +310,7 @@ export async function scrapeAllGroups(
       let defaultGroup: Group | null;
       let allGroups: Group[];
       if (configuredGroupName) {
-        try {
-          allGroups = await getAllGroups(page);
-        } catch {
-          throw defaultGroupNotFoundError();
-        }
+        allGroups = await getAllGroups(page);
         const matchedGroup = allGroups.find((group) => group.name === configuredGroupName);
         if (!matchedGroup) throw defaultGroupNotFoundError();
         defaultGroup = { ...matchedGroup, isCurrent: true };

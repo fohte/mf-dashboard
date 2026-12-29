@@ -16,12 +16,13 @@ import {
   runCashFlowHistoryPhase,
   runInstitutionCategoryPhase,
   runSavePhase,
+  runScrapePhase,
   type CategoryDecisionRuntime,
 } from "./crawler-phases.js";
 import { createCrawlerProgressReporter } from "./crawler-progress.js";
 import { buildGroupOnlyScrapedData, buildScrapedData } from "./data-builder.js";
 import { getHistoryMaxMonths } from "./history-months.js";
-import type { ScrapeResult } from "./scraper.js";
+import { scrapeAllGroups, type ScrapeResult } from "./scraper.js";
 import { scrapeCashFlowHistory } from "./scrapers/cash-flow-history.js";
 import { switchGroup } from "./scrapers/group.js";
 import { scrapeInstitutionCategories } from "./scrapers/institution-categories.js";
@@ -62,6 +63,7 @@ vi.mock("./scrapers/group.js", () => ({
 vi.mock("./scrapers/institution-categories.js", () => ({
   scrapeInstitutionCategories: vi.fn<() => Promise<Map<string, string>>>(),
 }));
+vi.mock("./scraper.js", () => ({ scrapeAllGroups: vi.fn<() => Promise<ScrapeResult>>() }));
 
 function cashFlow(month: string, description: string): CashFlowSummary {
   return {
@@ -169,6 +171,38 @@ describe("runInstitutionCategoryPhase", () => {
     expect(vi.mocked(switchGroup).mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(scrapeInstitutionCategories).mock.invocationCallOrder[0]!,
     );
+  });
+});
+
+describe("runScrapePhase", () => {
+  test("既定グループ設定をscrapeAllGroupsへ渡す", async () => {
+    const page = {};
+    const progress = {};
+    const result: ScrapeResult = {
+      defaultGroup: null,
+      groupDataList: [],
+      globalData: {
+        registeredAccounts: { accounts: [] },
+        portfolio: { items: [], totalAssets: 0 },
+        liabilities: { items: [], totalLiabilities: 0 },
+        cashFlow: { month: "2026-07", totalIncome: 0, totalExpense: 0, balance: 0, items: [] },
+        refreshResult: null,
+      },
+    };
+    vi.mocked(scrapeAllGroups).mockResolvedValueOnce(result);
+
+    await expect(
+      runScrapePhase(
+        page as Parameters<typeof runScrapePhase>[0],
+        { skipRefresh: false, defaultGroupName: "Group A" },
+        progress as Parameters<typeof runScrapePhase>[2],
+      ),
+    ).resolves.toBe(result);
+
+    expect(scrapeAllGroups).toHaveBeenCalledWith(page, progress, {
+      skipRefresh: false,
+      defaultGroupName: "Group A",
+    });
   });
 });
 
