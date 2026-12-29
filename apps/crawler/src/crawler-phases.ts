@@ -384,12 +384,9 @@ export async function runCashFlowHistoryPhase(
 
     const groupCashFlowPeriods = await scrapeGroupCashFlowPeriods({
       page,
-      db,
       groupIds: targetGroupIds,
       monthsToFetch,
       historyResults,
-      preparedMonths,
-      categoryDecision,
     });
 
     const savedCounts = await publishHistory(
@@ -427,37 +424,14 @@ async function categorizeCashFlowIfConfigured(
   });
 }
 
-function hasSameCashFlowClassification(
-  left: CashFlowSummary["items"][number],
-  right: CashFlowSummary["items"][number],
-): boolean {
-  return (
-    left.type === right.type &&
-    left.category === right.category &&
-    left.subCategory === right.subCategory &&
-    left.isTransfer === right.isTransfer &&
-    left.isExcludedFromCalculation === right.isExcludedFromCalculation
-  );
-}
-
 async function scrapeGroupCashFlowPeriods(options: {
   page: Page;
-  db: Db;
   groupIds: string[];
   monthsToFetch: number;
   historyResults: Array<{ month: string; data: CashFlowSummary }>;
-  preparedMonths: Array<TransactionPeriodReplacement & { stepId?: string }>;
-  categoryDecision: CategoryDecisionRuntime;
 }): Promise<GroupCashFlowPeriodReplacement[]> {
-  const { page, db, groupIds, monthsToFetch, historyResults, preparedMonths, categoryDecision } =
-    options;
+  const { page, groupIds, monthsToFetch, historyResults } = options;
   const expectedMonths = historyResults.map(({ month }) => month);
-  const noGroupItemsByMonth = new Map(
-    preparedMonths.map(({ month, items }) => [
-      month,
-      new Map(items.map((item) => [item.mfId, item])),
-    ]),
-  );
   const groupCashFlowPeriods: GroupCashFlowPeriodReplacement[] = [];
   let skippedGroupItems = 0;
 
@@ -485,23 +459,6 @@ async function scrapeGroupCashFlowPeriods(options: {
         skippedGroupItems += 1;
         return false;
       });
-      const noGroupItemsByMfId = noGroupItemsByMonth.get(month);
-      const itemsToCategorize = matchedItems.filter((item) => {
-        const noGroupItem = noGroupItemsByMfId?.get(item.mfId);
-        return !noGroupItem || !hasSameCashFlowClassification(item, noGroupItem);
-      });
-      const categorizedItems =
-        itemsToCategorize.length > 0
-          ? await categorizeCashFlowIfConfigured(
-              page,
-              db,
-              { ...groupCashFlow, items: itemsToCategorize },
-              categoryDecision,
-            )
-          : { ...groupCashFlow, items: [] };
-      const categorizedItemsByMfId = new Map(
-        categorizedItems.items.map((item) => [item.mfId, item]),
-      );
       const periodStart = groupCashFlow.periodStart ?? noGroupMonth.periodStart;
       const periodEnd = groupCashFlow.periodEnd ?? noGroupMonth.periodEnd;
       if (!periodStart || !periodEnd) {
@@ -514,17 +471,16 @@ async function scrapeGroupCashFlowPeriods(options: {
         periodStart,
         periodEnd,
         isComplete: groupCashFlow.isComplete === true,
-        items: matchedItems.map((item) => {
-          const categorizedItem = categorizedItemsByMfId.get(item.mfId) ?? item;
-          return {
-            mfId: categorizedItem.mfId,
-            type: categorizedItem.type,
-            category: categorizedItem.category,
-            subCategory: categorizedItem.subCategory,
-            isTransfer: categorizedItem.isTransfer,
-            isExcludedFromCalculation: categorizedItem.isExcludedFromCalculation,
-          };
-        }),
+        items: matchedItems.map(
+          ({ mfId, type, category, subCategory, isTransfer, isExcludedFromCalculation }) => ({
+            mfId,
+            type,
+            category,
+            subCategory,
+            isTransfer,
+            isExcludedFromCalculation,
+          }),
+        ),
       });
     }
   }

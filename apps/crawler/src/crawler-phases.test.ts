@@ -73,7 +73,6 @@ vi.mock("./scrapers/institution-categories.js", () => ({
   scrapeInstitutionCategories: vi.fn<() => Promise<Map<string, string>>>(),
 }));
 vi.mock("./scraper.js", () => ({ scrapeAllGroups: vi.fn<() => Promise<ScrapeResult>>() }));
-vi.mock("./scraper.js", () => ({ scrapeAllGroups: vi.fn<() => Promise<ScrapeResult>>() }));
 
 function cashFlow(month: string, description: string): CashFlowSummary {
   const [year, monthNumber] = month.split("-").map(Number);
@@ -765,7 +764,7 @@ describe("runCashFlowHistoryPhase", () => {
     );
   });
 
-  test("group viewの分類変更を自動分類後の状態で保存する", async () => {
+  test("no-group分類後にgroup viewを取得し表示分類をそのまま保存する", async () => {
     const page = {};
     const db = {};
     const noGroupCashFlow = cashFlow("2026-06", "Global item A");
@@ -774,8 +773,11 @@ describe("runCashFlowHistoryPhase", () => {
       items: [
         {
           ...noGroupCashFlow.items[0]!,
+          type: "transfer" as const,
           category: "Group Category A",
           subCategory: "Group Subcategory A",
+          isTransfer: true,
+          isExcludedFromCalculation: true,
         },
       ],
     };
@@ -806,17 +808,32 @@ describe("runCashFlowHistoryPhase", () => {
       ["0", "group-a"],
     );
 
-    expect(categorizeCashFlowMonth).toHaveBeenCalledTimes(2);
-    expect(categorizeCashFlowMonth).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        cashFlow: expect.objectContaining({
-          items: [expect.objectContaining({ mfId: "2026-06-Global item A" })],
-        }),
-      }),
+    expect(categorizeCashFlowMonth).toHaveBeenCalledOnce();
+    expect(categorizeCashFlowMonth).toHaveBeenCalledWith({
+      page,
+      db,
+      cashFlow: noGroupCashFlow,
+      config: categoryDecision.config,
+      usage: categoryDecision.usage,
+    });
+    expect(vi.mocked(categorizeCashFlowMonth).mock.invocationCallOrder[0]).toBeGreaterThan(
+      vi.mocked(scrapeCashFlowHistory).mock.invocationCallOrder[0]!,
+    );
+    expect(vi.mocked(categorizeCashFlowMonth).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(scrapeCashFlowHistory).mock.invocationCallOrder[1]!,
     );
     expect(publishHistory).toHaveBeenCalledWith(
-      [expect.objectContaining({ month: "2026-06" })],
+      [
+        expect.objectContaining({
+          month: "2026-06",
+          items: [
+            expect.objectContaining({
+              category: "Updated Category A",
+              subCategory: "Updated Subcategory A",
+            }),
+          ],
+        }),
+      ],
       [
         expect.objectContaining({
           groupId: "group-a",
@@ -824,37 +841,16 @@ describe("runCashFlowHistoryPhase", () => {
           items: [
             expect.objectContaining({
               mfId: "2026-06-Global item A",
-              category: "Updated Category A",
-              subCategory: "Updated Subcategory A",
+              type: "transfer",
+              category: "Group Category A",
+              subCategory: "Group Subcategory A",
+              isTransfer: true,
+              isExcludedFromCalculation: true,
             }),
           ],
         }),
       ],
     );
-  });
-
-  test("no-groupで分類した同一状態の明細をgroupごとに再試行しない", async () => {
-    const noGroupCashFlow = cashFlow("2026-06", "Service A");
-    let scrapeIndex = 0;
-    vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
-    vi.mocked(scrapeCashFlowHistory).mockImplementation(async () => {
-      scrapeIndex += 1;
-      return [{ month: "2026-06", data: noGroupCashFlow }];
-    });
-    vi.mocked(categorizeCashFlowMonth).mockImplementation(async ({ cashFlow: value }) => value);
-    const publishHistory = vi.fn<() => Promise<number[]>>().mockResolvedValue([1]);
-
-    await runCashFlowHistoryPhase(
-      {} as Parameters<typeof runCashFlowHistoryPhase>[0],
-      {} as Parameters<typeof runCashFlowHistoryPhase>[1],
-      { isHistoryMode: false },
-      categoryDecisionRuntime(),
-      undefined,
-      publishHistory,
-      ["0", "group-a"],
-    );
-
-    expect(categorizeCashFlowMonth).toHaveBeenCalledTimes(1);
   });
 
   test.each([
