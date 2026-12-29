@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { sendDiscordNotification } from "./discord.js";
+import { sendDiscordErrorNotification, sendDiscordNotification } from "./discord.js";
 import {
   buildNotificationPayload,
   selectNotificationGroup,
+  sendFailureNotifications,
   sendSuccessNotifications,
 } from "./notification.js";
 import { captureExceptionOnce } from "./observability.js";
 import type { GroupData } from "./scraper.js";
-import { sendSlackNotification } from "./slack.js";
+import { sendErrorNotification, sendSlackNotification } from "./slack.js";
 
 vi.mock("./discord.js", () => ({
   sendDiscordNotification: vi.fn<() => Promise<void>>(),
@@ -23,7 +24,9 @@ vi.mock("./observability.js", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(sendErrorNotification).mockResolvedValue(undefined);
   vi.mocked(sendSlackNotification).mockResolvedValue(undefined);
+  vi.mocked(sendDiscordErrorNotification).mockResolvedValue(undefined);
   vi.mocked(sendDiscordNotification).mockResolvedValue(undefined);
 });
 
@@ -132,16 +135,18 @@ describe("sendSuccessNotifications", () => {
     ).rejects.toBe(failure);
     expect(sendDiscordNotification).toHaveBeenCalledTimes(1);
   });
+});
 
-  test("sendFailureNotifications reports channel failures", async () => {
-    const failure = new Error("notification unavailable");
-    vi.mocked(sendSlackNotification).mockRejectedValue(failure);
-    const { sendErrorNotification } = await import("./slack.js");
-    vi.mocked(sendErrorNotification).mockRejectedValue(failure);
+describe("sendFailureNotifications", () => {
+  test("reports failures from both notification channels", async () => {
+    const slackFailure = new Error("Slack delivery failed");
+    const discordFailure = new Error("Discord delivery failed");
+    vi.mocked(sendErrorNotification).mockRejectedValueOnce(slackFailure);
+    vi.mocked(sendDiscordErrorNotification).mockRejectedValueOnce(discordFailure);
 
-    const { sendFailureNotifications } = await import("./notification.js");
     await sendFailureNotifications(new Error("crawler failed"));
 
-    expect(captureExceptionOnce).toHaveBeenCalledWith(failure);
+    expect(captureExceptionOnce).toHaveBeenNthCalledWith(1, slackFailure);
+    expect(captureExceptionOnce).toHaveBeenNthCalledWith(2, discordFailure);
   });
 });

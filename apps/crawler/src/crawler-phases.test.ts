@@ -13,6 +13,7 @@ import { categorizeCashFlowMonth } from "./category-decision/categorize-cash-flo
 import {
   getDebugScreenshotPath,
   loadCrawlerConfig,
+  runNotificationPhase,
   runCashFlowHistoryPhase,
   runInstitutionCategoryPhase,
   runSavePhase,
@@ -21,6 +22,8 @@ import {
 import { createCrawlerProgressReporter } from "./crawler-progress.js";
 import { buildGroupOnlyScrapedData, buildScrapedData } from "./data-builder.js";
 import { getHistoryMaxMonths } from "./history-months.js";
+import { sendSuccessNotifications } from "./notification.js";
+import { captureExceptionOnce } from "./observability.js";
 import type { ScrapeResult } from "./scraper.js";
 import { scrapeCashFlowHistory } from "./scrapers/cash-flow-history.js";
 import { switchGroup } from "./scrapers/group.js";
@@ -33,6 +36,15 @@ vi.mock("./category-decision/categorize-cash-flow.js", () => ({
 vi.mock("./data-builder.js", () => ({
   buildScrapedData: vi.fn<() => { kind: string }>(() => ({ kind: "full" })),
   buildGroupOnlyScrapedData: vi.fn<() => { kind: string }>(() => ({ kind: "group-only" })),
+}));
+
+vi.mock("./notification.js", () => ({
+  sendFailureNotifications: vi.fn<() => Promise<void>>(),
+  sendSuccessNotifications: vi.fn<() => Promise<void>>(),
+}));
+
+vi.mock("./observability.js", () => ({
+  captureExceptionOnce: vi.fn<() => void>(),
 }));
 
 vi.mock("@mf-dashboard/db/repository/accounts", () => ({
@@ -140,6 +152,7 @@ function scrapeResult(cashFlowSummary: CashFlowSummary): ScrapeResult {
 }
 
 beforeEach(() => {
+  vi.mocked(captureExceptionOnce).mockClear();
   vi.mocked(categorizeCashFlowMonth).mockReset();
   vi.mocked(buildScrapedData).mockClear();
   vi.mocked(buildGroupOnlyScrapedData).mockClear();
@@ -231,6 +244,17 @@ describe("getDebugScreenshotPath", () => {
     expect(getDebugScreenshotPath(1234567890, debugDir)).toBe(
       path.join(debugDir, "error-1234567890.png"),
     );
+  });
+});
+
+describe("runNotificationPhase", () => {
+  test("reports a failure that the notification phase handles", async () => {
+    const failure = new Error("notification unavailable");
+    vi.mocked(sendSuccessNotifications).mockRejectedValueOnce(failure);
+
+    await expect(runNotificationPhase([], null)).resolves.toBe(failure);
+
+    expect(captureExceptionOnce).toHaveBeenCalledWith(failure);
   });
 });
 
