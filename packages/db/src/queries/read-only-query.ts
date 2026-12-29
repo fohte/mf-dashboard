@@ -162,9 +162,10 @@ export function describeDatabaseSchema(): string {
 - 金額は円。${transactions}.${schema.transactions.amount.name}は収入・支出とも常に正の値であり、符号から種別を判定してはいけない
 - ${transactions}.${schema.transactions.type.name}は通常、'income'が収入・入金、'expense'が支出・出金、'transfer'が振替を表す。保存済みグループ表示の期間内では、${transactions}の種別・カテゴリ・中カテゴリ・振替状態・計算対象外状態がその表示に置き換わる
 - 保存済みグループ表示の期間内では、グループ画面に表示された明細だけが${transactions}に含まれる。表示されない明細は除かれ、口座が${groupAccounts}に無い明細も表示どおりに含まれる。未取得の日付では従来どおりグループ口座を基準に明細を選ぶ
-- 保存済みグループ表示の期間内は振替分類を推定しない。未取得の日付では振替元の${transactions}.${schema.transactions.accountId.name}だけがグループ内なら収入、${schema.transactions.transferTargetAccountId.name}だけがグループ内なら支出として扱う。両口座が同じユーザー定義グループ（group_id = '0'を除く）に属する内部振替は集計から除外する
-- 月別収支では、${transactions}.${schema.transactions.type.name}が'income'または'expense'で、${transactions}.${schema.transactions.isTransfer.name} = 0、${transactions}.${schema.transactions.isExcludedFromCalculation.name} = 0、${transactions}.is_internal_transfer = 0の明細を合計する。未取得日の振替は口座の所属で分類し、同一の振替を重複して数えない。グループ外からグループ内への振替は、振替先口座・日付・金額が一致する通常明細があれば通常明細だけを数え、振替だけが記録されている場合は振替を数える
-- 収支は上記で分類した収入合計から支出合計を引いた値であり、全取引の単純なSUMではない。同一の振替や対応する通常明細を重複集計しない
+- 保存済みグループ表示の期間内は振替分類を推定しない。未取得の日付では振替元の${transactions}.${schema.transactions.accountId.name}だけがグループ内なら収入、${schema.transactions.transferTargetAccountId.name}だけがグループ内なら支出として扱う。両口座が同じユーザー定義グループ(group_id = '0'を除く)に属する内部振替は集計から除外する
+- 月別収支では、${transactions}.${schema.transactions.type.name}が'income'または'expense'で、${transactions}.${schema.transactions.isTransfer.name} = 0、${transactions}.${schema.transactions.isExcludedFromCalculation.name} = 0、${transactions}.is_internal_transfer = 0の明細を合計する。未取得日の振替収入は振替元だけがグループ内のものを加え、共通のユーザー定義グループがある振替は除外する。未取得日のグループ外からグループ内への振替支出を SQL に加える場合は、振替先口座の${transactions}.${schema.transactions.accountId.name}、日付、絶対値にした金額が一致し、type が income または expense で${transactions}.${schema.transactions.isTransfer.name} = 0の通常明細がないことをNOT EXISTSで確認する。通常明細がある場合は通常明細だけを数え、通常明細がない場合は振替を数える
+- 未取得日の分類別合計では、口座境界で振替を分類し、共通のユーザー定義グループがある内部振替を除外する。通常支出と対応する振替支出の mirror は別々に分類へ含まれるため、同じ支出の金額が両方のカテゴリに計上されることがある
+- 収支は上記で分類した収入合計から支出合計を引いた値であり、全取引の単純なSUMではない。月別収支のSQLでは、同一の振替レコードや対応する通常明細を重複集計しない
 - chat query sandboxの${transactions}.is_internal_transfer = 1は、保存済みグループ表示で振替として表示された明細、または振替元・振替先が同じユーザー定義groupに属する内部振替を表し、収支集計から除外する
 - chat query sandboxの${transactions}.transfer_counterparty_keyは振替相手口座の匿名stable keyであり、振替の重複排除にはraw IDではなくこの値を使用する
 - 未取得日の振替のうち、振替元または振替先の口座IDが未解決のものはchat query sandboxから除外済みであり、収入・支出へ集計しない

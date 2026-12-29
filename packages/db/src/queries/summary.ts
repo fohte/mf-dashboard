@@ -24,12 +24,12 @@ import { generateMonthRange } from "../shared/utils";
  */
 export function buildIncludedTransactionCondition(accountIds: number[]) {
   return or(
-    // 通常の収入/支出（振替以外で計算対象）
+    // 通常の収入/支出 (振替以外で計算対象)
     and(
       sql`${schema.transactions.type} != 'transfer'`,
       sql`${schema.transactions.isExcludedFromCalculation} = 0`,
     ),
-    // グループ内→グループ外への振替（カテゴリ別表示用）
+    // グループ内→グループ外への振替 (カテゴリ別表示用)
     and(
       sql`${schema.transactions.type} = 'transfer'`,
       sql`${schema.transactions.transferTargetAccountId} IS NOT NULL`,
@@ -187,6 +187,7 @@ export async function getDeduplicatedTransferIncome(
   dateCondition?: string,
   periods: GroupCashFlowPeriodRange[] = [],
 ): Promise<Map<string, number>> {
+  // A normal transaction on the external target account is outside this group's scope.
   // 振替トランザクションを取得
   // グループ内→グループ外への振替を収入としてカウント
   const query = db
@@ -463,7 +464,7 @@ export async function getMonthlySummaries(
     await getGroupCashFlowViewTransactions(db, groupId),
   );
 
-  // 全ての月に対してサマリーを生成（トランザクションがない月は0で埋める）
+  // 全ての月に対してサマリーを生成 (トランザクションがない月は 0 で埋める)
   const summaries = allMonths.map((month) => {
     const data = resultMap.get(month) || { regularIncome: 0, totalExpense: 0 };
     const transferIncome = transferIncomeMap.get(month) || 0;
@@ -594,6 +595,7 @@ export async function getMonthlyCategoryTotals(
   const periods = await getGroupCashFlowPeriodRanges(db, groupId);
   if (accountIds.length === 0 && periods.length === 0) return [];
 
+  // Uncovered dates preserve the existing category breakdown, including mirrored transfer rows.
   // Aggregate transactions from dates without a saved group view.
   const results =
     accountIds.length === 0
@@ -766,7 +768,7 @@ export async function getYearToDateSummary(
           .groupBy(sql`substr(${schema.transactions.date}, 1, 7)`)
           .all();
 
-  // 重複除外した振替収入を取得（年全体）
+  // 重複除外した振替収入を取得 (年全体)
   const transferIncomeMap = await getDeduplicatedTransferIncome(
     db,
     accountIds,
@@ -777,7 +779,7 @@ export async function getYearToDateSummary(
   for (const amount of transferIncomeMap.values()) {
     transferIncome += amount;
   }
-  // 重複除外した振替支出を取得（年全体）
+  // 重複除外した振替支出を取得 (年全体)
   const transferExpenseMap = await getDeduplicatedTransferExpense(
     db,
     accountIds,

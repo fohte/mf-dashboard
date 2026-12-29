@@ -145,25 +145,52 @@ describe("executeReadOnlyQuery", () => {
     expect(result.rows).toEqual([{ type: "income", category: "Newer view" }]);
   });
 
-  it("sandbox keeps transfer-only rows and their transfer metadata", async () => {
+  it("sandbox SQL counts a transfer mirror once and keeps transfer-only expenses", async () => {
     const accounts = await db.query.accounts.findMany();
     const groupAccount = accounts.find(({ mfId }) => mfId === "account-a");
     const outsideAccount = accounts.find(({ mfId }) => mfId === "account-b");
     if (!groupAccount || !outsideAccount) throw new Error("Test accounts were not created.");
     const now = new Date().toISOString();
-    await db.insert(schema.transactions).values({
-      mfId: "transfer-only",
-      date: "2026-07-12",
-      accountId: outsideAccount.id,
-      transferTargetAccountId: groupAccount.id,
-      description: "Transfer only item",
-      amount: 1_200,
-      type: "transfer",
-      isTransfer: true,
-      isExcludedFromCalculation: true,
-      createdAt: now,
-      updatedAt: now,
-    });
+    await db.insert(schema.transactions).values([
+      {
+        mfId: "expense-mirror-transfer",
+        date: "2026-08-10",
+        accountId: outsideAccount.id,
+        transferTargetAccountId: groupAccount.id,
+        description: "Mirrored transfer",
+        amount: 3_000,
+        type: "transfer",
+        isTransfer: true,
+        isExcludedFromCalculation: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        mfId: "expense-mirror-normal",
+        date: "2026-08-10",
+        accountId: groupAccount.id,
+        description: "Mirrored normal expense",
+        amount: 3_000,
+        type: "expense",
+        isTransfer: false,
+        isExcludedFromCalculation: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        mfId: "transfer-only",
+        date: "2026-08-12",
+        accountId: outsideAccount.id,
+        transferTargetAccountId: groupAccount.id,
+        description: "Transfer only item",
+        amount: 1_200,
+        type: "transfer",
+        isTransfer: true,
+        isExcludedFromCalculation: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
 
     const transferRows = await executeReadOnlyQuery(
       db,
@@ -176,6 +203,11 @@ describe("executeReadOnlyQuery", () => {
     );
     expect(transferRows.rows).toEqual([
       {
+        description: "Mirrored transfer",
+        is_internal_transfer: 0,
+        transfer_counterparty_key: expect.stringMatching(/^external:\d+$/),
+      },
+      {
         description: "Transfer only item",
         is_internal_transfer: 0,
         transfer_counterparty_key: expect.stringMatching(/^external:\d+$/),
@@ -184,50 +216,42 @@ describe("executeReadOnlyQuery", () => {
     const query = await executeReadOnlyQuery(
       db,
       `WITH transfer_rows AS (
-         SELECT date, amount, account_id, transfer_counterparty_key,
-                CASE
-                  WHEN account_id IN (
-                    SELECT account_id FROM group_accounts WHERE group_id = 'group-a'
-                  ) THEN 'income'
-                  WHEN transfer_target_account_id IN (
-                    SELECT account_id FROM group_accounts WHERE group_id = 'group-a'
-                  ) THEN 'expense'
-                END AS flow_type,
+         SELECT t.date, t.amount, t.account_id, t.transfer_target_account_id,
+                t.transfer_counterparty_key,
                 ROW_NUMBER() OVER (
-                  PARTITION BY date, amount, account_id, transfer_counterparty_key
-                  ORDER BY id
+                  PARTITION BY t.date, ABS(t.amount), t.transfer_target_account_id,
+                               t.transfer_counterparty_key
+                  ORDER BY t.id
                 ) AS movement_rank
-         FROM transactions
-         WHERE type = 'transfer'
-           AND is_internal_transfer = 0
+         FROM transactions t
+         WHERE t.type = 'transfer'
+           AND t.is_internal_transfer = 0
+           AND t.transfer_target_account_id IN (
+             SELECT account_id FROM group_accounts WHERE group_id = 'group-a'
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM transactions normal
+             WHERE normal.account_id = t.transfer_target_account_id
+               AND normal.date = t.date
+               AND ABS(normal.amount) = ABS(t.amount)
+               AND normal.type IN ('income', 'expense')
+               AND normal.is_transfer = 0
+           )
        )
-       SELECT
-         SUM(CASE WHEN type = 'income' AND is_transfer = 0
+       SELECT SUM(CASE WHEN type = 'expense' AND is_transfer = 0
                     AND is_excluded_from_calculation = 0 AND is_internal_transfer = 0
              THEN amount ELSE 0 END)
            + COALESCE((
              SELECT SUM(amount) FROM transfer_rows
-             WHERE flow_type = 'income' AND movement_rank = 1
-           ), 0) AS total_income,
-         SUM(CASE WHEN type = 'expense' AND is_transfer = 0
-                    AND is_excluded_from_calculation = 0 AND is_internal_transfer = 0
-             THEN amount ELSE 0 END)
-           + COALESCE((
-             SELECT SUM(amount) FROM transfer_rows
-             WHERE flow_type = 'expense' AND movement_rank = 1
+             WHERE movement_rank = 1 AND substr(date, 1, 7) = '2026-08'
            ), 0) AS total_expense
        FROM transactions
-       WHERE substr(date, 1, 7) = '2026-07'`,
+       WHERE substr(date, 1, 7) = '2026-08'`,
       "group-a",
       databasePath,
     );
-    const monthlySummary = await getMonthlySummaryByMonth("2026-07", "group-a", db);
-    expect(query.rows).toEqual([
-      {
-        total_income: monthlySummary?.totalIncome,
-        total_expense: monthlySummary?.totalExpense,
-      },
-    ]);
+    const monthlySummary = await getMonthlySummaryByMonth("2026-08", "group-a", db);
+    expect(query.rows).toEqual([{ total_expense: monthlySummary?.totalExpense }]);
     expect(monthlySummary).toMatchObject({ totalIncome: 0, totalExpense: 4_200 });
   });
 
