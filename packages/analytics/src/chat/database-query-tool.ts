@@ -59,7 +59,7 @@ function acquireDatabaseQuerySlot(abortSignal?: AbortSignal): Promise<() => void
 
 function getDatabaseDescription(): string {
   return `SQLiteデータベースへread-only SQLを実行する。
-現在のグループIDは名前付きパラメータ :groupId としてサーバーがbindする。グループに属するデータは必ずこのパラメータで絞る。
+現在のグループIDは名前付きパラメータ :groupId としてサーバーがbindする。transactionsは現在のグループ表示に合う明細へ事前に限定済みのため、group_accountsや:groupIdで絞り直さない。表示済み明細は口座がgroup_accountsにない場合やaccount_idがNULLの場合もある。他のグループ別テーブルでは:groupIdを使用する。
 
 利用可能なテーブルと物理カラム（Drizzle schemaから自動生成）:
 ${describeDatabaseSchema()}
@@ -82,7 +82,9 @@ export function createDatabaseQueryTool(
         .trim()
         .min(1)
         .max(READ_ONLY_QUERY_MAX_SQL_LENGTH)
-        .describe("実行するSQLiteのSELECTまたはWITH文。現在グループには:groupIdを使用する"),
+        .describe(
+          "実行するSQLiteのSELECTまたはWITH文。transactionsは現在グループに限定済みで、他のグループ別テーブルでは:groupIdを使用する",
+        ),
     }),
     execute: async ({ sql }, { abortSignal }) => {
       beforeExecute();

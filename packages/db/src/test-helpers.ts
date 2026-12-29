@@ -68,6 +68,60 @@ export async function createTestGroup(db: Db): Promise<string> {
   return TEST_GROUP_ID;
 }
 
+export async function createTestGroupCashFlowPeriod(
+  db: Db,
+  period: {
+    groupId: string;
+    month: string;
+    periodStart: string;
+    periodEnd: string;
+    items: Array<{
+      mfId: string;
+      type: string;
+      category?: string | null;
+      subCategory?: string | null;
+      isTransfer?: boolean;
+      isExcludedFromCalculation?: boolean;
+    }>;
+  },
+): Promise<number> {
+  const timestamp = new Date().toISOString();
+  const insertedPeriod = await db
+    .insert(schema.groupCashFlowPeriods)
+    .values({
+      groupId: period.groupId,
+      month: period.month,
+      periodStart: period.periodStart,
+      periodEnd: period.periodEnd,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    })
+    .returning({ id: schema.groupCashFlowPeriods.id })
+    .get();
+  if (!insertedPeriod) throw new Error("Test group cash flow period was not inserted.");
+
+  if (period.items.length > 0) {
+    await db
+      .insert(schema.groupCashFlowItems)
+      .values(
+        period.items.map((item) => ({
+          periodId: insertedPeriod.id,
+          mfId: item.mfId,
+          type: item.type,
+          category: item.category ?? null,
+          subCategory: item.subCategory ?? null,
+          isTransfer: item.isTransfer ?? false,
+          isExcludedFromCalculation: item.isExcludedFromCalculation ?? false,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        })),
+      )
+      .run();
+  }
+
+  return insertedPeriod.id;
+}
+
 /**
  * テスト用 DB の接続を閉じる。afterAll で呼び出す。
  */

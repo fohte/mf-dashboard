@@ -75,7 +75,7 @@ describe("transformTransferToIncome", () => {
     amount: 100000,
     description: "振替",
     accountId: 1,
-    accountName: "三井住友銀行",
+    accountName: "Account A",
   };
 
   it("グループ外からの振替は収入に変換される", () => {
