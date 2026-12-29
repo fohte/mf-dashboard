@@ -9,7 +9,6 @@ import {
   ensureCurrentCashFlowView,
 } from "./cash-flow-history.js";
 
-export { ensureCurrentCashFlowView, isCurrentAccountingPeriod } from "./cash-flow-history.js";
 export { parseCashFlowMonthCsvHref, parseCashFlowMonthHeader };
 
 export async function getCashFlow(page: Page): Promise<CashFlowSummary> {

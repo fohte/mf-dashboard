@@ -937,6 +937,118 @@ describe("saveScrapedData", () => {
     await expect(hasGroupCashFlowPeriod(db, "group-a", "2026-07")).resolves.toBe(true);
   });
 
+  test("raw month replacementで再取得しないgroup periodを未取得へ戻す", async () => {
+    const data = createScrapedData();
+    data.cashFlow.items = [createCashFlowItem("transaction-a")];
+    await saveScrapedData(db, data);
+    await saveScrapedDataBatch(db, {
+      groupOnlyData: [],
+      groupCashFlowPeriods: [
+        createGroupCashFlowPeriod([
+          {
+            mfId: "transaction-a",
+            type: "expense",
+            category: "Category A",
+            subCategory: null,
+            isTransfer: false,
+            isExcludedFromCalculation: false,
+          },
+        ]),
+      ],
+    });
+
+    await saveScrapedDataBatch(db, {
+      groupOnlyData: [],
+      historyMonths: [
+        {
+          month: "2026-07",
+          dateRange: { from: "2026-07-01", to: "2026-07-31" },
+          isComplete: true,
+          items: [createCashFlowItem("transaction-b")],
+        },
+      ],
+    });
+
+    await expect(hasGroupCashFlowPeriod(db, "group-a", "2026-07")).resolves.toBe(false);
+    await expect(db.select().from(schema.groupCashFlowPeriods).all()).resolves.toEqual([]);
+    await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([]);
+  });
+
+  test("invalid group period replacement leaves the previous period intact", async () => {
+    const data = createScrapedData();
+    data.cashFlow.items = [createCashFlowItem("transaction-a")];
+    await saveScrapedData(db, data);
+    await saveScrapedDataBatch(db, {
+      groupOnlyData: [],
+      groupCashFlowPeriods: [
+        createGroupCashFlowPeriod([
+          {
+            mfId: "transaction-a",
+            type: "expense",
+            category: "Category A",
+            subCategory: null,
+            isTransfer: false,
+            isExcludedFromCalculation: false,
+          },
+        ]),
+      ],
+    });
+
+    await expect(
+      saveScrapedDataBatch(db, {
+        groupOnlyData: [],
+        groupCashFlowPeriods: [{ ...createGroupCashFlowPeriod([]), isComplete: false }],
+      }),
+    ).rejects.toThrow("incomplete group cash flow period");
+    await expect(
+      saveScrapedDataBatch(db, {
+        groupOnlyData: [],
+        groupCashFlowPeriods: [
+          createGroupCashFlowPeriod([
+            {
+              mfId: "unknown-transaction",
+              type: "expense",
+              category: "Category B",
+              subCategory: null,
+              isTransfer: false,
+              isExcludedFromCalculation: false,
+            },
+          ]),
+        ],
+      }),
+    ).rejects.toThrow("Invalid group cash flow item ID");
+    await expect(
+      saveScrapedDataBatch(db, {
+        groupOnlyData: [],
+        groupCashFlowPeriods: [
+          createGroupCashFlowPeriod([
+            {
+              mfId: "transaction-a",
+              type: "expense",
+              category: "Category A",
+              subCategory: null,
+              isTransfer: false,
+              isExcludedFromCalculation: false,
+            },
+            {
+              mfId: "transaction-a",
+              type: "expense",
+              category: "Category B",
+              subCategory: null,
+              isTransfer: false,
+              isExcludedFromCalculation: false,
+            },
+          ]),
+        ],
+      }),
+    ).rejects.toThrow("Duplicate group cash flow item ID");
+
+    await expect(hasGroupCashFlowPeriod(db, "group-a", "2026-07")).resolves.toBe(true);
+    await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([
+      expect.objectContaining({ mfId: "transaction-a", category: "Category A" }),
+    ]);
+  });
+
   test("group view保存失敗時はraw month replacementと既存viewをrollbackする", async () => {
     const data = createScrapedData();
     data.cashFlow.items = [createCashFlowItem("transaction-old")];

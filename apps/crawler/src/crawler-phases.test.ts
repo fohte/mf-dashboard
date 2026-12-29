@@ -644,7 +644,7 @@ describe("runCashFlowHistoryPhase", () => {
     });
   });
 
-  test("group viewも同じ月を取得し、未対応IDを除いて更新後の表示状態を保存する", async () => {
+  test("group viewからno-groupにないIDを除き件数だけ警告する", async () => {
     const page = {};
     const db = {};
     const noGroupCashFlow = cashFlow("2026-06", "Global item A");
@@ -676,6 +676,68 @@ describe("runCashFlowHistoryPhase", () => {
         },
       ];
     });
+    const publishHistory = vi.fn<() => Promise<number[]>>().mockResolvedValue([1]);
+
+    await runCashFlowHistoryPhase(
+      db as Parameters<typeof runCashFlowHistoryPhase>[0],
+      page as Parameters<typeof runCashFlowHistoryPhase>[1],
+      { isHistoryMode: false },
+      undefined,
+      undefined,
+      publishHistory,
+      ["0", "group-a"],
+    );
+
+    expect(switchGroup).toHaveBeenNthCalledWith(1, page, "0");
+    expect(switchGroup).toHaveBeenNthCalledWith(2, page, "group-a");
+    expect(scrapeCashFlowHistory).toHaveBeenCalledTimes(2);
+    expect(scrapeCashFlowHistory).toHaveBeenNthCalledWith(1, page, 2, expect.anything());
+    expect(scrapeCashFlowHistory).toHaveBeenNthCalledWith(2, page, 2);
+    expect(publishHistory).toHaveBeenCalledWith(
+      [expect.objectContaining({ month: "2026-06" })],
+      [
+        expect.objectContaining({
+          groupId: "group-a",
+          month: "2026-06",
+          isComplete: true,
+          items: [
+            expect.objectContaining({
+              mfId: "2026-06-Global item A",
+              type: "expense",
+              category: "Group Category A",
+              subCategory: "Group Subcategory A",
+              isTransfer: false,
+              isExcludedFromCalculation: true,
+            }),
+          ],
+        }),
+      ],
+    );
+    expect(warn).toHaveBeenCalledWith(
+      "Skipped 1 group cash flow items absent from the no-group view",
+    );
+  });
+
+  test("group viewの分類変更を自動分類後の状態で保存する", async () => {
+    const page = {};
+    const db = {};
+    const noGroupCashFlow = cashFlow("2026-06", "Global item A");
+    const groupCashFlow = {
+      ...cashFlow("2026-06", "Group item A"),
+      items: [
+        {
+          ...noGroupCashFlow.items[0]!,
+          category: "Group Category A",
+          subCategory: "Group Subcategory A",
+        },
+      ],
+    };
+    let scrapeIndex = 0;
+    vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
+    vi.mocked(scrapeCashFlowHistory).mockImplementation(async () => {
+      scrapeIndex += 1;
+      return [{ month: "2026-06", data: scrapeIndex === 1 ? noGroupCashFlow : groupCashFlow }];
+    });
     vi.mocked(categorizeCashFlowMonth).mockImplementation(async ({ cashFlow: value }) => ({
       ...value,
       items: value.items.map((item) => ({
@@ -697,14 +759,6 @@ describe("runCashFlowHistoryPhase", () => {
       ["0", "group-a"],
     );
 
-    expect(switchGroup).toHaveBeenNthCalledWith(1, page, "0");
-    expect(switchGroup).toHaveBeenNthCalledWith(2, page, "group-a");
-    expect(vi.mocked(categorizeCashFlowMonth).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(switchGroup).mock.invocationCallOrder[1]!,
-    );
-    expect(scrapeCashFlowHistory).toHaveBeenCalledTimes(2);
-    expect(scrapeCashFlowHistory).toHaveBeenNthCalledWith(1, page, 2, expect.anything());
-    expect(scrapeCashFlowHistory).toHaveBeenNthCalledWith(2, page, 2);
     expect(categorizeCashFlowMonth).toHaveBeenCalledTimes(2);
     expect(categorizeCashFlowMonth).toHaveBeenNthCalledWith(
       2,
@@ -720,22 +774,68 @@ describe("runCashFlowHistoryPhase", () => {
         expect.objectContaining({
           groupId: "group-a",
           month: "2026-06",
-          isComplete: true,
           items: [
             expect.objectContaining({
               mfId: "2026-06-Global item A",
-              type: "expense",
               category: "Updated Category A",
               subCategory: "Updated Subcategory A",
-              isTransfer: false,
-              isExcludedFromCalculation: true,
             }),
           ],
         }),
       ],
     );
-    expect(warn).toHaveBeenCalledWith(
-      "Skipped 1 group cash flow items absent from the no-group view",
+  });
+
+  test("no-groupで分類した同一状態の明細をgroupごとに再試行しない", async () => {
+    const noGroupCashFlow = cashFlow("2026-06", "Service A");
+    let scrapeIndex = 0;
+    vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
+    vi.mocked(scrapeCashFlowHistory).mockImplementation(async () => {
+      scrapeIndex += 1;
+      return [{ month: "2026-06", data: noGroupCashFlow }];
+    });
+    vi.mocked(categorizeCashFlowMonth).mockImplementation(async ({ cashFlow: value }) => value);
+    const publishHistory = vi.fn<() => Promise<number[]>>().mockResolvedValue([1]);
+
+    await runCashFlowHistoryPhase(
+      {} as Parameters<typeof runCashFlowHistoryPhase>[0],
+      {} as Parameters<typeof runCashFlowHistoryPhase>[1],
+      { isHistoryMode: false },
+      categoryDecisionRuntime(),
+      undefined,
+      publishHistory,
+      ["0", "group-a"],
     );
+
+    expect(categorizeCashFlowMonth).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    { name: "different month", groupMonths: ["2026-05"] },
+    { name: "missing month", groupMonths: [] },
+  ])("groupの$nameでは保存せず中断する", async ({ groupMonths }) => {
+    const noGroupCashFlow = cashFlow("2026-06", "Global item A");
+    let scrapeIndex = 0;
+    vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
+    vi.mocked(scrapeCashFlowHistory).mockImplementation(async () => {
+      scrapeIndex += 1;
+      return scrapeIndex === 1
+        ? [{ month: "2026-06", data: noGroupCashFlow }]
+        : groupMonths.map((month) => ({ month, data: cashFlow(month, "Group item A") }));
+    });
+    const publishHistory = vi.fn<() => Promise<number[]>>().mockResolvedValue([1]);
+
+    await expect(
+      runCashFlowHistoryPhase(
+        {} as Parameters<typeof runCashFlowHistoryPhase>[0],
+        {} as Parameters<typeof runCashFlowHistoryPhase>[1],
+        { isHistoryMode: false },
+        undefined,
+        undefined,
+        publishHistory,
+        ["0", "group-a"],
+      ),
+    ).rejects.toThrow("Group cash flow months did not match the no-group view");
+    expect(publishHistory).not.toHaveBeenCalled();
   });
 });

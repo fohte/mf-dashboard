@@ -103,7 +103,7 @@ beforeEach(async () => {
         },
         refreshResult: { completed: true, incompleteAccounts: [] },
       },
-      groupDataList: [],
+      groupDataList: [{ group: { id: "0" } } as never, { group: { id: "group-a" } } as never],
     };
   });
 });
@@ -185,7 +185,7 @@ describe("runCrawler progress", () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      [],
+      ["group-a"],
     );
     expect(runAnalyticsPhase).toHaveBeenCalledOnce();
   });

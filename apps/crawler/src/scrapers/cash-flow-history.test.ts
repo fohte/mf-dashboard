@@ -1,4 +1,4 @@
-import type { Locator, Page } from "playwright";
+import type { Locator, Page, Response } from "playwright";
 import { describe, expect, test, vi } from "vitest";
 import {
   buildMonthRange,
@@ -94,6 +94,79 @@ describe("verifyCashFlowRowsComplete", () => {
 });
 
 describe("scrapeCashFlowHistory", () => {
+  test("過去月が表示された状態から当月へ戻って履歴を始める", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-07-17T03:00:00.000Z"));
+    let headerText = "2026/5/26 - 2026/6/25";
+    let monthHeader: Locator;
+    monthHeader = {
+      first: vi.fn<() => Locator>(() => monthHeader),
+      count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
+      textContent: vi.fn<() => Promise<string | null>>().mockImplementation(async () => headerText),
+    } as unknown as Locator;
+    let csvLink: Locator;
+    csvLink = {
+      first: vi.fn<() => Locator>(() => csvLink),
+      count: vi.fn<() => Promise<number>>().mockResolvedValue(0),
+      getAttribute: vi.fn<() => Promise<null>>().mockResolvedValue(null),
+    } as unknown as Locator;
+    const todayClick = vi.fn<() => Promise<void>>().mockImplementation(async () => {
+      headerText = "2026/6/26 - 2026/7/25";
+    });
+    let todayButton: Locator;
+    todayButton = {
+      first: vi.fn<() => Locator>(() => todayButton),
+      waitFor: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      isVisible: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
+      click: todayClick,
+    } as unknown as Locator;
+    const detailTable = {
+      waitFor: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    } as unknown as Locator;
+    const amountCell = {
+      textContent: vi.fn<() => Promise<string | null>>().mockResolvedValue("0"),
+    } as unknown as Locator;
+    const summaryCells = {
+      nth: vi.fn<(index: number) => Locator>().mockReturnValue(amountCell),
+    } as unknown as Locator;
+    const summaryRow = {
+      locator: vi.fn<(selector: string) => Locator>().mockReturnValue(summaryCells),
+    } as unknown as Locator;
+    const summaryRows = {
+      first: vi.fn<() => Locator>().mockReturnValue(summaryRow),
+    } as unknown as Locator;
+    const detailRows = {
+      count: vi.fn<() => Promise<number>>().mockResolvedValue(0),
+    } as unknown as Locator;
+    const fetchResponse = {
+      finished: vi.fn<Response["finished"]>().mockResolvedValue(null),
+    } as unknown as Response;
+    const page = {
+      goto: vi.fn<() => Promise<null>>().mockResolvedValue(null),
+      evaluate: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      waitForFunction: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      waitForResponse: vi.fn<() => Promise<Response>>().mockResolvedValue(fetchResponse),
+      locator: vi.fn<(selector: string) => Locator>().mockImplementation((selector) => {
+        if (selector === "#cf-detail-table") return detailTable;
+        if (selector === ".fc-header-title h2") return monthHeader;
+        if (selector === "a[href*='/cf/csv']") return csvLink;
+        if (selector === ".fc-button-today") return todayButton;
+        if (selector === "#monthly_total_table_kakeibo tbody tr") return summaryRows;
+        if (selector === "#cf-detail-table tbody > tr") return detailRows;
+        throw new Error(`Unexpected selector: ${selector}`);
+      }),
+    } as unknown as Page;
+
+    try {
+      const results = await scrapeCashFlowHistory(page, 1);
+
+      expect(todayClick).toHaveBeenCalledOnce();
+      expect(results.map(({ month }) => month)).toEqual(["2026-07"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("前月 navigation の失敗を対象月の callback に通知する", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-17T03:00:00.000Z"));
