@@ -47,6 +47,8 @@ describe("createDatabaseQueryTool", () => {
     expect(description).toContain("mf_idは匿名化のため常にNULL");
     expect(description).toContain("transactions.is_internal_transfer = 1");
     expect(description).not.toContain("transactionsRelations");
+    expect(description).not.toContain("group_cash_flow_periods");
+    expect(description).not.toContain("group_cash_flow_items");
   });
 
   it("executorと同じSQL文字数上限を入力時に検証する", () => {

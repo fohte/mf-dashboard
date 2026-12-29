@@ -15,6 +15,10 @@ const MAX_RESULT_COLUMNS = 32;
 const MAX_JOIN_COUNT = 8;
 const MAX_UNION_COUNT = 8;
 const GLOBAL_SNAPSHOT_GROUP_ID = "0";
+const EXCLUDED_CHAT_QUERY_TABLE_NAMES = new Set([
+  "group_cash_flow_periods",
+  "group_cash_flow_items",
+]);
 
 const WRITE_KEYWORDS =
   /\b(?:alter|analyze|attach|create|delete|detach|drop|insert|pragma|reindex|release|rollback|savepoint|update|vacuum)\b/i;
@@ -38,7 +42,10 @@ const SOURCE_CLAUSE_TERMINATORS = new Set([
   "window",
 ]);
 
-const TABLE_NAMES = (Object.values(schema) as unknown[]).filter(isTable).map(getTableName);
+const TABLE_NAMES = (Object.values(schema) as unknown[])
+  .filter(isTable)
+  .map(getTableName)
+  .filter((tableName) => !EXCLUDED_CHAT_QUERY_TABLE_NAMES.has(tableName));
 
 const TABLE_NAME_SET = new Set(TABLE_NAMES);
 const SCHEMA_QUALIFIER = new RegExp(
@@ -124,6 +131,7 @@ const QUERY_PROCESS_SOURCE = String.raw`
 export function describeDatabaseSchema(): string {
   const tables = (Object.values(schema) as unknown[])
     .filter(isTable)
+    .filter((table) => !EXCLUDED_CHAT_QUERY_TABLE_NAMES.has(getTableName(table)))
     .map((table) => {
       const columns = Object.values(getTableColumns(table))
         .map(

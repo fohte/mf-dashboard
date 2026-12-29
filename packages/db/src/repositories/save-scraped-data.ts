@@ -2,7 +2,13 @@ import { getJstTodayIsoDate } from "@mf-dashboard/date-utils";
 import { eq } from "drizzle-orm";
 import type { Db, DbExecutor } from "../index";
 import { schema } from "../index";
-import type { Portfolio, PortfolioItem, RegisteredAccounts, ScrapedData } from "../types";
+import type {
+  GroupCashFlowPeriodReplacement,
+  Portfolio,
+  PortfolioItem,
+  RegisteredAccounts,
+  ScrapedData,
+} from "../types";
 import { now } from "../utils";
 import {
   upsertAccounts,
@@ -11,6 +17,7 @@ import {
   updateAccountCategory,
 } from "./accounts";
 import { getOrCreateCategory } from "./categories";
+import { replaceGroupCashFlowPeriod } from "./group-cash-flow";
 import {
   deleteGroupsNotIn,
   upsertGroup,
@@ -137,6 +144,7 @@ export async function saveScrapedDataBatch(
     fullData?: ScrapedData;
     groupOnlyData: ScrapedData[];
     historyMonths?: TransactionPeriodReplacement[];
+    groupCashFlowPeriods?: GroupCashFlowPeriodReplacement[];
     institutionCategories?: ReadonlyMap<string, string>;
   },
 ): Promise<number[]> {
@@ -176,6 +184,9 @@ export async function saveScrapedDataBatch(
           ),
         );
       }
+    }
+    for (const period of data.groupCashFlowPeriods ?? []) {
+      await replaceGroupCashFlowPeriod(transaction, period);
     }
     if (data.cleanupGroupIds) await deleteGroupsNotIn(transaction, data.cleanupGroupIds);
     return savedCounts;

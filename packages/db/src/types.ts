@@ -59,6 +59,20 @@ export interface CashFlowSummary {
   items: CashFlowItem[];
 }
 
+export interface GroupCashFlowPeriodReplacement {
+  groupId: string;
+  month: string;
+  periodStart: string;
+  periodEnd: string;
+  isComplete: boolean;
+  items: Array<
+    Pick<
+      CashFlowItem,
+      "mfId" | "type" | "category" | "subCategory" | "isTransfer" | "isExcludedFromCalculation"
+    >
+  >;
+}
+
 // --- Portfolio (/bs/portfolio) ---
 export interface PortfolioItem {
   mfId?: string; // Money Forward上の保有項目ID

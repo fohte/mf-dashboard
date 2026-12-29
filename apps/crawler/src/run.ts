@@ -21,7 +21,7 @@ import {
 } from "./crawler-progress.js";
 import { error, info, warn } from "./logger.js";
 import { captureExceptionOnce } from "./observability.js";
-import { createGroupScope } from "./scrapers/group.js";
+import { createGroupScope, isNoGroup } from "./scrapers/group.js";
 import { notifyWebRefresh } from "./web-refresh.js";
 
 async function disposeGroupScope(
@@ -80,7 +80,7 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
           },
           activeRuntime.categoryDecision,
           progress,
-          async (historyMonths) => {
+          async (historyMonths, groupCashFlowPeriods) => {
             const savedCounts = await runSavePhase(
               activeRuntime.db,
               activeRuntime.page,
@@ -89,10 +89,14 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
               historyMonths,
               cleanupResult?.ids,
               institutionCategories,
+              groupCashFlowPeriods,
             );
             if (cleanupResult) info("Cleaned up groups not found in MoneyForward");
             return savedCounts;
           },
+          scrapeResult.groupDataList
+            .filter((groupData) => !isNoGroup(groupData.group.id))
+            .map((groupData) => groupData.group.id),
         ),
       );
       await runCrawlerStep(progress, CRAWLER_STEPS.analytics, () =>
