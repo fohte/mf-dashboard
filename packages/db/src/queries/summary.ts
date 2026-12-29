@@ -24,12 +24,12 @@ import { generateMonthRange } from "../shared/utils";
  */
 export function buildIncludedTransactionCondition(accountIds: number[]) {
   return or(
-    // 通常の収入/支出 (振替以外で計算対象)
+    // 通常の収入/支出（振替以外で計算対象）
     and(
       sql`${schema.transactions.type} != 'transfer'`,
       sql`${schema.transactions.isExcludedFromCalculation} = 0`,
     ),
-    // グループ内→グループ外への振替 (カテゴリ別表示用)
+    // グループ内→グループ外への振替（カテゴリ別表示用）
     and(
       sql`${schema.transactions.type} = 'transfer'`,
       sql`${schema.transactions.transferTargetAccountId} IS NOT NULL`,
@@ -209,19 +209,6 @@ export async function getDeduplicatedTransferIncome(
     );
 
   const transfers = await query.all();
-  const targetAccountIds = [
-    ...new Set(
-      transfers.flatMap((transaction) =>
-        transaction.transferTargetAccountId === null ? [] : [transaction.transferTargetAccountId],
-      ),
-    ),
-  ];
-  const normalTransactionKeys = await getNormalTransactionMirrorKeys(
-    db,
-    targetAccountIds,
-    dateCondition,
-    periods,
-  );
 
   // 重複除外: (date, amount, accountId, transferTargetAccountId) でユニーク化
   const seen = new Set<string>();
@@ -239,7 +226,6 @@ export async function getDeduplicatedTransferIncome(
       t.transferTargetAccountId,
     );
     if (classification !== "income") continue;
-    if (hasNormalTransactionMirror(t, normalTransactionKeys)) continue;
 
     const key = createTransferMovementKey(t);
     if (!key) continue;
@@ -477,7 +463,7 @@ export async function getMonthlySummaries(
     await getGroupCashFlowViewTransactions(db, groupId),
   );
 
-  // 全ての月に対してサマリーを生成 (トランザクションがない月は0で埋める)
+  // 全ての月に対してサマリーを生成（トランザクションがない月は0で埋める）
   const summaries = allMonths.map((month) => {
     const data = resultMap.get(month) || { regularIncome: 0, totalExpense: 0 };
     const transferIncome = transferIncomeMap.get(month) || 0;
@@ -616,8 +602,6 @@ export async function getMonthlyCategoryTotals(
           .select({
             category: schema.transactions.category,
             type: schema.transactions.type,
-            date: schema.transactions.date,
-            amount: schema.transactions.amount,
             transferTargetAccountId: schema.transactions.transferTargetAccountId,
             accountId: schema.transactions.accountId,
             totalAmount: sql<number>`sum(${schema.transactions.amount})`.as("total_amount"),
@@ -633,8 +617,6 @@ export async function getMonthlyCategoryTotals(
           .groupBy(
             schema.transactions.category,
             schema.transactions.type,
-            schema.transactions.date,
-            schema.transactions.amount,
             schema.transactions.transferTargetAccountId,
             schema.transactions.accountId,
           )
@@ -645,40 +627,12 @@ export async function getMonthlyCategoryTotals(
 
   const accountIdSet = new Set(accountIds);
   const transferClassifications = new Map<string, "income" | "expense" | null>();
-  const transferTargetIds = [
-    ...new Set(
-      results.flatMap((transaction) =>
-        transaction.type === "transfer" && transaction.transferTargetAccountId !== null
-          ? [transaction.transferTargetAccountId]
-          : [],
-      ),
-    ),
-  ];
-  const normalTransactionKeys = await getNormalTransactionMirrorKeys(
-    db,
-    transferTargetIds,
-    month,
-    periods,
-  );
 
   for (const r of results) {
     let effectiveCategory = r.category;
     let effectiveType: "income" | "expense" = r.type as "income" | "expense";
 
     if (r.type === "transfer" && r.transferTargetAccountId !== null && r.accountId !== null) {
-      if (
-        hasNormalTransactionMirror(
-          {
-            transferTargetAccountId: r.transferTargetAccountId,
-            date: r.date,
-            amount: r.amount,
-          },
-          normalTransactionKeys,
-        )
-      ) {
-        continue;
-      }
-
       const pairKey = `${r.accountId}:${r.transferTargetAccountId}`;
       if (!transferClassifications.has(pairKey)) {
         transferClassifications.set(
@@ -812,7 +766,7 @@ export async function getYearToDateSummary(
           .groupBy(sql`substr(${schema.transactions.date}, 1, 7)`)
           .all();
 
-  // 重複除外した振替収入を取得 (年全体)
+  // 重複除外した振替収入を取得（年全体）
   const transferIncomeMap = await getDeduplicatedTransferIncome(
     db,
     accountIds,
@@ -823,7 +777,7 @@ export async function getYearToDateSummary(
   for (const amount of transferIncomeMap.values()) {
     transferIncome += amount;
   }
-  // 重複除外した振替支出を取得 (年全体)
+  // 重複除外した振替支出を取得（年全体）
   const transferExpenseMap = await getDeduplicatedTransferExpense(
     db,
     accountIds,

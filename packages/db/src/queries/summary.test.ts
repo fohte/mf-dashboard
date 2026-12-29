@@ -389,7 +389,7 @@ describe("getMonthlySummaryByMonth", () => {
     ]);
   });
 
-  it("未取得日の通常明細が振替 mirror を置き換え、振替のみの記録は残す", async () => {
+  it("未取得日の振替収入を数え、振替支出の mirror は月別収支で重複させない", async () => {
     const accountId = await createTestAccount("Bank A");
     const mirroredTargetId = await createExternalAccount("External A");
     const transferOnlyTargetId = await createExternalAccount("External B");
@@ -415,12 +415,97 @@ describe("getMonthlySummaryByMonth", () => {
       transferTargetAccountId: transferOnlyTargetId,
     });
 
-    await expect(getMonthlySummaryByMonth("2025-07", undefined, db)).resolves.toMatchObject({
-      totalIncome: 8_000,
-      totalExpense: 0,
+    const mirroredExpenseTargetId = await createExternalAccount("External C");
+    const transferOnlyExpenseSourceId = await createExternalAccount("External D");
+    await createTransaction({
+      accountId: mirroredExpenseTargetId,
+      date: "2025-07-17",
+      amount: 12_000,
+      type: "transfer",
+      transferTargetAccountId: accountId,
     });
-    await expect(getMonthlyCategoryTotals("2025-07", undefined, db)).resolves.toEqual([
-      { month: "2025-07", category: "収入", type: "income", totalAmount: 8_000 },
+    await createTransaction({
+      accountId,
+      date: "2025-07-17",
+      amount: 12_000,
+      type: "expense",
+      category: "Mirrored group expense",
+    });
+    await createTransaction({
+      accountId: transferOnlyExpenseSourceId,
+      date: "2025-07-18",
+      amount: 7_000,
+      type: "transfer",
+      transferTargetAccountId: accountId,
+    });
+
+    await expect(getMonthlySummaryByMonth("2025-07", undefined, db)).resolves.toMatchObject({
+      totalIncome: 18_000,
+      totalExpense: 19_000,
+    });
+    const categoryTotals = await getMonthlyCategoryTotals("2025-07", undefined, db);
+    expect(
+      categoryTotals.find(({ category, type }) => category === "収入" && type === "income")
+        ?.totalAmount,
+    ).toBe(18_000);
+    expect(
+      categoryTotals.find(({ category, type }) => category === "支出" && type === "expense")
+        ?.totalAmount,
+    ).toBe(19_000);
+    expect(
+      categoryTotals.find(
+        ({ category, type }) => category === "Mirrored group expense" && type === "expense",
+      )?.totalAmount,
+    ).toBe(12_000);
+  });
+
+  it("取得済み表示に片方だけある同額の支出を各収支集計で一度だけ数える", async () => {
+    const firstAccountId = await createTestAccount("Bank A");
+    const secondAccountId = await createTestAccount("Bank B");
+    const displayedTransactionId = await createTransaction({
+      accountId: firstAccountId,
+      date: "2025-08-15",
+      amount: 15_000,
+      type: "expense",
+      category: "Shared expense",
+    });
+    await createTransaction({
+      accountId: secondAccountId,
+      date: "2025-08-15",
+      amount: 15_000,
+      type: "expense",
+      category: "Shared expense",
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-08",
+      periodStart: "2025-08-01",
+      periodEnd: "2025-08-31",
+      items: [
+        {
+          mfId: displayedTransactionId,
+          type: "expense",
+          category: "Shared expense",
+        },
+      ],
+    });
+
+    await expect(getMonthlySummaryByMonth("2025-08", undefined, db)).resolves.toMatchObject({
+      totalExpense: 15_000,
+      totalIncome: 0,
+    });
+    await expect(getYearToDateSummary({ year: 2025 }, db)).resolves.toMatchObject({
+      totalExpense: 15_000,
+      totalIncome: 0,
+      balance: -15_000,
+    });
+    await expect(getMonthlyCategoryTotals("2025-08", undefined, db)).resolves.toEqual([
+      {
+        month: "2025-08",
+        category: "Shared expense",
+        type: "expense",
+        totalAmount: 15_000,
+      },
     ]);
   });
 

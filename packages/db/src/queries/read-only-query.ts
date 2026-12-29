@@ -4,7 +4,6 @@ import { getDbPath } from "../db-path";
 import type { Db } from "../index";
 import * as schema from "../schema/schema";
 import { buildGroupCashFlowDateRangeSql } from "../shared/group-cash-flow-view";
-import { buildNormalTransactionMirrorSqlCondition } from "../shared/transfer";
 
 export const READ_ONLY_QUERY_MAX_ROWS = 200;
 export const READ_ONLY_QUERY_MAX_BYTES = 64 * 1024;
@@ -164,15 +163,15 @@ export function describeDatabaseSchema(): string {
 - ${transactions}.${schema.transactions.type.name}は通常、'income'が収入・入金、'expense'が支出・出金、'transfer'が振替を表す。保存済みグループ表示の期間内では、${transactions}の種別・カテゴリ・中カテゴリ・振替状態・計算対象外状態がその表示に置き換わる
 - 保存済みグループ表示の期間内では、グループ画面に表示された明細だけが${transactions}に含まれる。表示されない明細は除かれ、口座が${groupAccounts}に無い明細も表示どおりに含まれる。未取得の日付では従来どおりグループ口座を基準に明細を選ぶ
 - 保存済みグループ表示の期間内は振替分類を推定しない。未取得の日付では振替元の${transactions}.${schema.transactions.accountId.name}だけがグループ内なら収入、${schema.transactions.transferTargetAccountId.name}だけがグループ内なら支出として扱う。両口座が同じユーザー定義グループ（group_id = '0'を除く）に属する内部振替は集計から除外する
-- 月別収支は、${transactions}.${schema.transactions.type.name}が'income'または'expense'で、${transactions}.${schema.transactions.isTransfer.name} = 0、${transactions}.${schema.transactions.isExcludedFromCalculation.name} = 0、${transactions}.is_internal_transfer = 0、${transactions}.is_mirrored_transfer = 0の明細を合計する。未取得日の振替だけは口座の所属で分類し、transfer_counterparty_key・日付・金額で重複を除く
+- 月別収支では、${transactions}.${schema.transactions.type.name}が'income'または'expense'で、${transactions}.${schema.transactions.isTransfer.name} = 0、${transactions}.${schema.transactions.isExcludedFromCalculation.name} = 0、${transactions}.is_internal_transfer = 0の明細を合計する。未取得日の振替は口座の所属で分類し、同一の振替を重複して数えない。グループ外からグループ内への振替は、振替先口座・日付・金額が一致する通常明細があれば通常明細だけを数え、振替だけが記録されている場合は振替を数える
+- 収支は上記で分類した収入合計から支出合計を引いた値であり、全取引の単純なSUMではない。同一の振替や対応する通常明細を重複集計しない
 - chat query sandboxの${transactions}.is_internal_transfer = 1は、保存済みグループ表示で振替として表示された明細、または振替元・振替先が同じユーザー定義groupに属する内部振替を表し、収支集計から除外する
-- chat query sandboxの${transactions}.is_mirrored_transfer = 1は、同じ振替先口座・日付・金額の通常明細がある振替側の行であり、通常明細を優先して収支集計から除外する
 - chat query sandboxの${transactions}.transfer_counterparty_keyは振替相手口座の匿名stable keyであり、振替の重複排除にはraw IDではなくこの値を使用する
 - 未取得日の振替のうち、振替元または振替先の口座IDが未解決のものはchat query sandboxから除外済みであり、収入・支出へ集計しない
 - chat query sandboxのaccounts・holdings・transactionsにあるmf_idは匿名化のため常にNULL。件数にはid、振替の重複排除にはtransfer_counterparty_keyを使用する
 - 月はsubstr(${transactions}.${schema.transactions.date.name}, 1, 7)でYYYY-MMとして取得できる
 - ${schema.transactions.category.name}が大カテゴリ、${schema.transactions.subCategory.name}が中カテゴリ、${schema.transactions.description.name}が個別明細の内容
-- chat query sandboxの${transactions}は保存済みグループ表示期間内では表示された明細に限定され、未取得日では現在グループの振替元または振替先口座に関係する行へ限定済み。未取得日を明示的に絞る場合は${schema.transactions.accountId.name}または${schema.transactions.transferTargetAccountId.name}のいずれかを${groupAccounts}.${schema.groupAccounts.accountId.name}と照合し、${groupAccounts}.${schema.groupAccounts.groupId.name} = :groupIdを使用する
+- chat query sandboxの${transactions}は保存済みグループ表示期間内では表示された明細に限定され、未取得日では現在グループの振替元または振替先口座に関係する行へ限定済み。表示済みの明細は口座が${groupAccounts}に含まれない場合や${schema.transactions.accountId.name}がNULLの場合もあるため、${transactions}を${groupAccounts}で絞り直さない
 - 現在グループの保有資産も${holdings}.${schema.holdings.accountId.name}を${groupAccounts}経由で絞る
 - 現在グループの総資産は${assetHistory}.${schema.assetHistory.groupId.name} = :groupIdで絞り、${schema.assetHistory.date.name}が最新の行の${schema.assetHistory.totalAssets.name}を使用する。保有銘柄の件数や評価額から総資産を推測・再計算しない
 - 総資産のカテゴリ内訳は最新の${assetHistory}を${assetHistoryCategories}.${schema.assetHistoryCategories.assetHistoryId.name} = ${assetHistory}.${schema.assetHistory.id.name}でJOINし、${schema.assetHistoryCategories.categoryName.name}と${schema.assetHistoryCategories.amount.name}を使用する
@@ -433,11 +432,6 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
     "captured_period.period_start",
     "captured_period.period_end",
   );
-  const normalTransactionMirrorCondition = buildNormalTransactionMirrorSqlCondition(
-    "normal_transaction",
-    "source.transactions",
-  );
-
   return `
     ATTACH DATABASE ${sourceDatabase} AS source;
     BEGIN;
@@ -612,16 +606,6 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
           THEN 1
           ELSE 0
         END AS is_internal_transfer,
-        CASE
-          WHEN group_cash_flow_view.mf_id IS NOT NULL THEN 0
-          WHEN source.transactions.type = 'transfer' AND EXISTS (
-            SELECT 1
-            FROM source.transactions normal_transaction
-            WHERE ${normalTransactionMirrorCondition}
-          )
-          THEN 1
-          ELSE 0
-        END AS is_mirrored_transfer,
         created_at,
         updated_at
       FROM source.transactions
