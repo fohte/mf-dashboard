@@ -5,6 +5,7 @@ import {
   selectNotificationGroup,
   sendSuccessNotifications,
 } from "./notification.js";
+import { captureExceptionOnce } from "./observability.js";
 import type { GroupData } from "./scraper.js";
 import { sendSlackNotification } from "./slack.js";
 
@@ -15,6 +16,9 @@ vi.mock("./discord.js", () => ({
 vi.mock("./slack.js", () => ({
   sendSlackNotification: vi.fn<() => Promise<void>>(),
   sendErrorNotification: vi.fn<() => Promise<void>>(),
+}));
+vi.mock("./observability.js", () => ({
+  captureExceptionOnce: vi.fn<() => void>(),
 }));
 
 beforeEach(() => {
@@ -127,5 +131,17 @@ describe("sendSuccessNotifications", () => {
       sendSuccessNotifications([makeGroupData("group-a", "Group A")], null),
     ).rejects.toBe(failure);
     expect(sendDiscordNotification).toHaveBeenCalledTimes(1);
+  });
+
+  test("sendFailureNotifications reports channel failures", async () => {
+    const failure = new Error("notification unavailable");
+    vi.mocked(sendSlackNotification).mockRejectedValue(failure);
+    const { sendErrorNotification } = await import("./slack.js");
+    vi.mocked(sendErrorNotification).mockRejectedValue(failure);
+
+    const { sendFailureNotifications } = await import("./notification.js");
+    await sendFailureNotifications(new Error("crawler failed"));
+
+    expect(captureExceptionOnce).toHaveBeenCalledWith(failure);
   });
 });

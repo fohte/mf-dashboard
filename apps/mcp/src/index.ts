@@ -3,7 +3,10 @@ import { getDb } from "@mf-dashboard/db";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { assertDatabasePathConfigured, getHttpPort } from "./config.js";
 import { createHttpServer } from "./http.js";
-import { startMcpServer } from "./server.js";
+import { captureExceptionOnce, initializeObservability } from "./observability.js";
+import { NoCurrentGroupError, startMcpServer } from "./server.js";
+
+const observability = initializeObservability();
 
 async function main() {
   assertDatabasePathConfigured();
@@ -25,7 +28,9 @@ async function main() {
   });
 }
 
-void main().catch((error: unknown) => {
+void main().catch(async (error: unknown) => {
   console.error(error instanceof Error ? error.message : error);
+  if (!(error instanceof NoCurrentGroupError)) captureExceptionOnce(error);
   process.exitCode = 1;
+  await observability?.shutdown();
 });

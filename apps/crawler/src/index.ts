@@ -1,6 +1,9 @@
 import { CrawlerAlreadyRunningError, runWithCrawlerRunLock } from "./crawler-run-lock.js";
 import { error, warn } from "./logger.js";
+import { captureExceptionOnce, initializeObservability } from "./observability.js";
 import { runCrawler } from "./run.js";
+
+const observability = initializeObservability();
 
 async function main() {
   try {
@@ -12,8 +15,11 @@ async function main() {
     }
 
     error("Crawler failed:", err);
+    captureExceptionOnce(err);
     process.exitCode = 1;
   }
 }
 
-void main();
+void main().finally(async () => {
+  await observability?.shutdown();
+});

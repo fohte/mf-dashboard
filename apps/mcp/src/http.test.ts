@@ -8,6 +8,12 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHttpServer } from "./http.js";
+import { captureExceptionOnce } from "./observability.js";
+
+vi.mock("./observability.js", () => ({
+  captureExceptionOnce: vi.fn<(error: unknown) => void>(),
+  initializeObservability: vi.fn<() => undefined>(),
+}));
 
 let directory: string;
 let httpServer: ReturnType<typeof createHttpServer>;
@@ -56,6 +62,7 @@ describe("createHttpServer", () => {
 
     // No tables yet
     expect(await callTool()).toMatchObject(noData);
+    expect(captureExceptionOnce).not.toHaveBeenCalled();
 
     const db = await initDb();
     expect(await callTool()).toMatchObject(noData);
@@ -101,5 +108,26 @@ describe("createHttpServer", () => {
     await client.connect(new StreamableHTTPClientTransport(url));
     await expect(client.ping()).resolves.toEqual({});
     await client.close();
+  });
+
+  it("HTTP処理失敗をSentryへ渡して500を返す", async () => {
+    const failure = new Error("private request details");
+    const failingServer = createHttpServer(getDb(), async () => {
+      throw failure;
+    });
+    await once(failingServer.listen(0), "listening");
+    const failingUrl = new URL(
+      `/mcp`,
+      `http://127.0.0.1:${(failingServer.address() as AddressInfo).port}`,
+    );
+
+    try {
+      const response = await fetch(failingUrl, { method: "POST" });
+
+      expect(response.status).toBe(500);
+      expect(captureExceptionOnce).toHaveBeenCalledWith(failure);
+    } finally {
+      failingServer.close();
+    }
   });
 });

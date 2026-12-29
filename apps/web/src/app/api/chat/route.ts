@@ -16,6 +16,7 @@ import {
 } from "ai";
 import { CHAT_MAX_OUTPUT_TOKENS, CHAT_MESSAGE_MAX_LENGTH } from "../../../lib/chat-limits";
 import { hasValidCloudflareAccess } from "../../../lib/cloudflare-access";
+import { captureExceptionOnce } from "../../../lib/observability";
 import { acquireChatSlot } from "./chat-concurrency";
 
 export const maxDuration = 60;
@@ -302,7 +303,10 @@ export async function POST(request: Request): Promise<Response> {
           if (chart.success) assistantCharts.push(chart.data);
         }
       },
-      onError: releaseChatSlot,
+      onError: ({ error }) => {
+        releaseChatSlot();
+        if (!request.signal.aborted) captureExceptionOnce(error);
+      },
       onFinish: releaseChatSlot,
       prepareStep: ({ stepNumber }) =>
         stepNumber === MAX_GENERATION_STEPS - 1 ? { toolChoice: "none" } : undefined,

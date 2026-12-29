@@ -15,11 +15,16 @@ import {
   runSetupPhase,
 } from "./crawler-phases.js";
 import { CRAWLER_STEPS, createCrawlerProgressReporter } from "./crawler-progress.js";
+import { captureExceptionOnce } from "./observability.js";
 import { runCrawler } from "./run.js";
 import { createGroupScope } from "./scrapers/group.js";
 import { notifyWebRefresh } from "./web-refresh.js";
 
 vi.mock("@mf-dashboard/db", () => ({ closeDb: vi.fn<() => void>() }));
+vi.mock("./observability.js", () => ({
+  captureExceptionOnce: vi.fn<() => void>(),
+  initializeObservability: vi.fn<() => void>(),
+}));
 vi.mock("./crawler-phases.js", () => ({
   handleCrawlerFailure: vi.fn<() => void>(),
   runAnalyticsPhase: vi.fn<() => void>(),
@@ -123,6 +128,8 @@ describe("runCrawler progress", () => {
 
     expect(runScrapePhase).not.toHaveBeenCalled();
     expect(createGroupScope).not.toHaveBeenCalled();
+    expect(captureExceptionOnce).toHaveBeenCalledOnce();
+    expect(captureExceptionOnce).toHaveBeenCalledWith(authError);
     expect(handleCrawlerFailure).toHaveBeenCalledWith(
       authError,
       expect.anything(),
@@ -155,6 +162,7 @@ describe("runCrawler progress", () => {
     await runCrawler(progress);
     await progress.finish("success");
 
+    expect(captureExceptionOnce).not.toHaveBeenCalled();
     expect(progress.getState().runStatus).toBe("success");
     expect(progress.getState().timeline.map(({ step, status }) => ({ step, status }))).toEqual([
       { step: "authentication", status: "done" },

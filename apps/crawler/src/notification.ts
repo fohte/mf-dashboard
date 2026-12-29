@@ -2,6 +2,7 @@ import type { Group } from "@mf-dashboard/db/types";
 import { formatUpdatedAt } from "./data-builder.js";
 import { sendDiscordNotification, sendDiscordErrorNotification } from "./discord.js";
 import { error, warn } from "./logger.js";
+import { captureExceptionOnce } from "./observability.js";
 import type { GroupData } from "./scraper.js";
 import { sendSlackNotification, sendErrorNotification } from "./slack.js";
 import type { ScrapedData } from "./types.js";
@@ -64,6 +65,9 @@ export async function sendFailureNotifications(err: Error) {
   ]);
 
   logNotificationFailures(results, "Failed to send error notification:");
+  for (const result of results) {
+    if (result.status === "rejected") captureExceptionOnce(result.reason);
+  }
 }
 
 function logNotificationFailures(results: PromiseSettledResult<void>[], message: string) {

@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Db } from "@mf-dashboard/db";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { captureExceptionOnce } from "./observability.js";
 import { createMcpServer } from "./server.js";
 
 async function handleRequest(db: Db, request: IncomingMessage, response: ServerResponse) {
@@ -29,10 +30,11 @@ async function handleRequest(db: Db, request: IncomingMessage, response: ServerR
   await transport.handleRequest(request, response);
 }
 
-export function createHttpServer(db: Db) {
+export function createHttpServer(db: Db, requestHandler: typeof handleRequest = handleRequest) {
   return createServer((request, response) => {
-    handleRequest(db, request, response).catch((error: unknown) => {
+    requestHandler(db, request, response).catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : error);
+      captureExceptionOnce(error);
 
       if (response.headersSent) {
         response.destroy();

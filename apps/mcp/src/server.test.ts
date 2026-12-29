@@ -3,7 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { createMcpServer, startMcpServer } from "./server.js";
+import { createMcpServer, NoCurrentGroupError, startMcpServer } from "./server.js";
 
 const executeFinancialTool = vi.fn<
   ({ month }: { month: string }) => Promise<{ month: string; expense: number }>
@@ -12,7 +12,13 @@ const executeEmptyTool = vi.fn<() => Promise<undefined>>(async () => undefined);
 const executeAnalysisTool = vi.fn<() => Promise<{ trend: string }>>(async () => ({
   trend: "stable",
 }));
+const captureException = vi.hoisted(() => vi.fn<(error: unknown) => void>());
 const financialToolGroupIds: string[] = [];
+
+vi.mock("./observability.js", () => ({
+  captureExceptionOnce: captureException,
+  initializeObservability: vi.fn<() => undefined>(),
+}));
 
 vi.mock("@mf-dashboard/analytics/insights/tools", () => ({
   createFinancialTools: (_db: Db, groupId: string) => {
@@ -96,6 +102,23 @@ describe("createMcpServer", () => {
     await client.close();
   });
 
+  it("toolの実行失敗をSentryへ渡し、MCPエラーとして返す", async () => {
+    const failure = new Error("private tool details");
+    executeFinancialTool.mockRejectedValueOnce(failure);
+    const { db } = createDbWithCurrentGroup("group-a");
+    const client = await connectClient(createMcpServer(db, "group-a"));
+
+    const result = await client.callTool({
+      name: "getMonthlySummaryByMonth",
+      arguments: { month: "2026-07" },
+    });
+
+    expect(result.isError).toBe(true);
+    expect(captureException).toHaveBeenCalledOnce();
+    expect(captureException).toHaveBeenCalledWith(failure);
+    await client.close();
+  });
+
   it("toolの実行結果をJSON text contentとして返す", async () => {
     const { db } = createDbWithCurrentGroup("group-a");
     const client = await connectClient(createMcpServer(db, "group-a"));
@@ -154,6 +177,7 @@ describe("createMcpServer", () => {
 
     expect(result.isError).toBe(true);
     expect(executeEmptyTool).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
     await client.close();
   });
 
@@ -174,6 +198,7 @@ describe("createMcpServer", () => {
       isError: true,
       content: [{ type: "text", text: "query failed" }],
     });
+    expect(captureException).toHaveBeenCalledWith(error);
     await client.close();
   });
 
@@ -187,6 +212,7 @@ describe("createMcpServer", () => {
 
     expect(result.isError).toBe(true);
     expect(executeFinancialTool).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
     await client.close();
   });
 });
@@ -196,8 +222,6 @@ describe("startMcpServer", () => {
     const [, serverTransport] = InMemoryTransport.createLinkedPair();
     const { db } = createDbWithCurrentGroup();
 
-    await expect(startMcpServer(db, serverTransport)).rejects.toThrow(
-      "No current group found in database",
-    );
+    await expect(startMcpServer(db, serverTransport)).rejects.toBeInstanceOf(NoCurrentGroupError);
   });
 });
