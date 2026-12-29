@@ -119,6 +119,32 @@ beforeEach(async () => {
 });
 
 describe("executeReadOnlyQuery", () => {
+  it("overlapping saved periods expose one transaction using the latest view", async () => {
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: "group-a",
+      month: "2026-06",
+      periodStart: "2026-07-01",
+      periodEnd: "2026-07-20",
+      items: [{ mfId: "transaction-a", type: "expense", category: "Older view" }],
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: "group-a",
+      month: "2026-07",
+      periodStart: "2026-07-05",
+      periodEnd: "2026-07-15",
+      items: [{ mfId: "transaction-a", type: "income", category: "Newer view" }],
+    });
+
+    const result = await executeReadOnlyQuery(
+      db,
+      "SELECT type, category FROM transactions WHERE date = '2026-07-10'",
+      "group-a",
+      databasePath,
+    );
+
+    expect(result.rows).toEqual([{ type: "income", category: "Newer view" }]);
+  });
+
   it("sandbox transfer rows match monthly summary mirror and transfer-only handling", async () => {
     const accounts = await db.query.accounts.findMany();
     const groupAccount = accounts.find(({ mfId }) => mfId === "account-a");

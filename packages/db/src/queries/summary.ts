@@ -15,21 +15,21 @@ import {
 } from "../shared/transfer";
 import { generateMonthRange } from "../shared/utils";
 
-/** Uncollected dates use account membership and transfer inference for group cash flow. */
+// 保存済みグループ表示がある日付は保存値を集計し、それ以外の日付だけ口座所属と振替推定を使う。
 
 /**
  * グループ内アカウントのトランザクションを含める条件
- * getMonthlyCategoryTotals用に振替も含める（カテゴリ別表示で必要）
+ * getMonthlyCategoryTotals用に振替も含める (カテゴリ別表示で必要)
  * 収支計算では buildExpenseSum と getDeduplicatedTransferIncome で外部エンティティのみカウント
  */
 export function buildIncludedTransactionCondition(accountIds: number[]) {
   return or(
-    // 通常の収入/支出（振替以外で計算対象）
+    // 通常の収入/支出 (振替以外で計算対象)
     and(
       sql`${schema.transactions.type} != 'transfer'`,
       sql`${schema.transactions.isExcludedFromCalculation} = 0`,
     ),
-    // グループ内→グループ外への振替（カテゴリ別表示用）
+    // グループ内→グループ外への振替 (カテゴリ別表示用)
     and(
       sql`${schema.transactions.type} = 'transfer'`,
       sql`${schema.transactions.transferTargetAccountId} IS NOT NULL`,
@@ -39,7 +39,7 @@ export function buildIncludedTransactionCondition(accountIds: number[]) {
 }
 
 /**
- * グループ外アカウントからグループ内への振替を含める条件（収入として扱う）
+ * グループ外アカウントからグループ内への振替を含める条件 (支出として扱う)
  */
 export function buildOutsideTransferCondition(accountIds: number[]) {
   return and(
@@ -52,8 +52,8 @@ export function buildOutsideTransferCondition(accountIds: number[]) {
 
 /**
  * グループの収支計算に含めるべきトランザクションの共通条件を構築
- * - グループ内アカウントのトランザクション（通常の収入/支出 + グループ外への振替）
- * - グループ外からグループ内への振替（収入として扱う）
+ * - グループ内アカウントのトランザクション (通常の収入/支出 + グループ外への振替)
+ * - グループ外からグループ内への振替 (支出として扱う)
  */
 export function buildGroupTransactionCondition(accountIds: number[]) {
   return or(
@@ -66,7 +66,7 @@ export function buildGroupTransactionCondition(accountIds: number[]) {
 }
 
 /**
- * 通常の収入を計算するSQL（type='income'のみ）
+ * 通常の収入を計算するSQL (type='income'のみ)
  */
 export function buildRegularIncomeSum() {
   return sql<number>`sum(case
@@ -104,7 +104,7 @@ export async function classifyTransfer(
 }
 
 /**
- * 2つのアカウントが共通のグループ（グループ選択なしを除く）に属しているかチェック
+ * 2つのアカウントが共通のグループ (グループ選択なしを除く) に属しているかチェック
  * 共通グループがある場合、振替は内部振替として収支にカウントしない
  */
 export async function hasCommonGroup(
@@ -137,14 +137,46 @@ export async function hasCommonGroup(
   return groups1.some((g) => groups2Set.has(g));
 }
 
+async function getNormalTransactionMirrorKeys(
+  db: Db,
+  accountIds: number[],
+  datePrefix?: string,
+  periods: GroupCashFlowPeriodRange[] = [],
+): Promise<Set<string>> {
+  if (accountIds.length === 0) return new Set();
+
+  const transactions = await db
+    .select({
+      accountId: schema.transactions.accountId,
+      date: schema.transactions.date,
+      amount: schema.transactions.amount,
+      type: schema.transactions.type,
+      isTransfer: schema.transactions.isTransfer,
+    })
+    .from(schema.transactions)
+    .where(
+      and(
+        inArray(schema.transactions.accountId, accountIds),
+        sql`${schema.transactions.type} IN ('income', 'expense')`,
+        datePrefix ? like(schema.transactions.date, `${datePrefix}%`) : undefined,
+        buildUncoveredGroupCashFlowDateCondition(periods),
+      ),
+    )
+    .all();
+
+  return createNormalTransactionMirrorKeys(transactions);
+}
+
 /**
- * 未取得日でグループ内→グループ外への振替収入を計算（重複除外）
+ * 取得済み表示がない日付のグループ内→グループ外への振替収入を計算 (重複除外)
  * 同一日・同一金額・同一account・同一transfer_targetの振替は1件のみカウント
  *
+ * @param periods 保存済みグループ表示の期間。期間内の日付は除外する (省略時は全日付が対象)
+ *
  * 収入としてカウントする条件:
- * - accountIdがグループ内（振替元がグループ内）
- * - transfer_targetがグループ外（振替先がグループ外）
- * - 振替元と振替先に共通グループがない（共通グループ間振替は除外）
+ * - accountIdがグループ内 (振替元がグループ内)
+ * - transfer_targetがグループ外 (振替先がグループ外)
+ * - 振替元と振替先に共通グループがない (共通グループ間振替は除外)
  *
  * Money Forward本家では、グループ内のアカウントからグループ外への振替を
  * 収入としてカウントしている。ただし、振替元と振替先が共通のグループに属する場合は除外。
@@ -184,28 +216,12 @@ export async function getDeduplicatedTransferIncome(
       ),
     ),
   ];
-  const normalTransactions =
-    targetAccountIds.length === 0
-      ? []
-      : await db
-          .select({
-            accountId: schema.transactions.accountId,
-            date: schema.transactions.date,
-            amount: schema.transactions.amount,
-            type: schema.transactions.type,
-            isTransfer: schema.transactions.isTransfer,
-          })
-          .from(schema.transactions)
-          .where(
-            and(
-              inArray(schema.transactions.accountId, targetAccountIds),
-              sql`${schema.transactions.type} IN ('income', 'expense')`,
-              dateCondition ? like(schema.transactions.date, `${dateCondition}%`) : undefined,
-              buildUncoveredGroupCashFlowDateCondition(periods),
-            ),
-          )
-          .all();
-  const normalTransactionKeys = createNormalTransactionMirrorKeys(normalTransactions);
+  const normalTransactionKeys = await getNormalTransactionMirrorKeys(
+    db,
+    targetAccountIds,
+    dateCondition,
+    periods,
+  );
 
   // 重複除外: (date, amount, accountId, transferTargetAccountId) でユニーク化
   const seen = new Set<string>();
@@ -239,7 +255,7 @@ export async function getDeduplicatedTransferIncome(
 
 /**
  * 支出の合計を計算するSQL
- * - 通常の支出のみ（type='expense'）
+ * - 通常の支出のみ (type='expense')
  *
  * 振替は基本的に支出に含めない。
  * グループ外→グループ内への振替で共通グループがある場合は別途計算する。
@@ -252,13 +268,15 @@ export function buildExpenseSum(_accountIds: number[]) {
 }
 
 /**
- * 未取得日でグループ外→グループ内への振替支出を計算（重複除外）
+ * 取得済み表示がない日付のグループ外→グループ内への振替支出を計算 (重複除外)
  * 同一日・同一金額・同一account・同一transfer_targetの振替は1件のみカウント
  *
+ * @param periods 保存済みグループ表示の期間。期間内の日付は除外する (省略時は全日付が対象)
+ *
  * 支出としてカウントする条件:
- * - accountIdがグループ外（振替元がグループ外）
- * - transfer_targetがグループ内（振替先がグループ内）
- * - 振替先アカウントで同一日・同一金額の通常トランザクションがない（重複回避）
+ * - accountIdがグループ外 (振替元がグループ外)
+ * - transfer_targetがグループ内 (振替先がグループ内)
+ * - 振替先アカウントで同一日・同一金額の通常トランザクションがない (重複回避)
  *
  * Money Forward本家では、振替がtype=expense/incomeとして別途記録されている場合は
  * その通常トランザクションでカウントされる。振替としてのみ記録されている場合は
@@ -292,25 +310,12 @@ export async function getDeduplicatedTransferExpense(
     );
 
   const transfers = await query.all();
-  const normalTransactions = await db
-    .select({
-      accountId: schema.transactions.accountId,
-      date: schema.transactions.date,
-      amount: schema.transactions.amount,
-      type: schema.transactions.type,
-      isTransfer: schema.transactions.isTransfer,
-    })
-    .from(schema.transactions)
-    .where(
-      and(
-        inArray(schema.transactions.accountId, accountIds),
-        sql`${schema.transactions.type} IN ('income', 'expense')`,
-        dateCondition ? like(schema.transactions.date, `${dateCondition}%`) : sql`1=1`,
-        buildUncoveredGroupCashFlowDateCondition(periods),
-      ),
-    )
-    .all();
-  const normalTransactionKeys = createNormalTransactionMirrorKeys(normalTransactions);
+  const normalTransactionKeys = await getNormalTransactionMirrorKeys(
+    db,
+    accountIds,
+    dateCondition,
+    periods,
+  );
 
   // 重複除外: (date, amount, accountId, transferTargetAccountId) でユニーク化
   const seen = new Set<string>();
@@ -345,16 +350,29 @@ function isDisplayedCashFlowTransaction(transaction: {
   );
 }
 
+function getDisplayedCashFlowTotalsByMonth(
+  transactions: Awaited<ReturnType<typeof getGroupCashFlowViewTransactions>>,
+) {
+  const totalsByMonth = new Map<string, { totalIncome: number; totalExpense: number }>();
+  for (const transaction of transactions) {
+    if (!transaction.date || !isDisplayedCashFlowTransaction(transaction)) continue;
+    const month = transaction.date.substring(0, 7);
+    const totals = totalsByMonth.get(month) ?? { totalIncome: 0, totalExpense: 0 };
+    if (transaction.type === "income") totals.totalIncome += transaction.amount;
+    if (transaction.type === "expense") totals.totalExpense += transaction.amount;
+    totalsByMonth.set(month, totals);
+  }
+  return totalsByMonth;
+}
+
 function addDisplayedTransactionsToMonthlyTotals(
   resultMap: Map<string, { regularIncome: number; totalExpense: number }>,
   transactions: Awaited<ReturnType<typeof getGroupCashFlowViewTransactions>>,
 ): void {
-  for (const transaction of transactions) {
-    if (!transaction.date || !isDisplayedCashFlowTransaction(transaction)) continue;
-    const month = transaction.date.substring(0, 7);
+  for (const [month, displayedTotals] of getDisplayedCashFlowTotalsByMonth(transactions)) {
     const totals = resultMap.get(month) ?? { regularIncome: 0, totalExpense: 0 };
-    if (transaction.type === "income") totals.regularIncome += transaction.amount;
-    if (transaction.type === "expense") totals.totalExpense += transaction.amount;
+    totals.regularIncome += displayedTotals.totalIncome;
+    totals.totalExpense += displayedTotals.totalExpense;
     resultMap.set(month, totals);
   }
 }
@@ -362,18 +380,15 @@ function addDisplayedTransactionsToMonthlyTotals(
 function getDisplayedCashFlowTotals(
   transactions: Awaited<ReturnType<typeof getGroupCashFlowViewTransactions>>,
 ) {
+  const totalsByMonth = getDisplayedCashFlowTotalsByMonth(transactions);
   let totalIncome = 0;
   let totalExpense = 0;
-  const months = new Set<string>();
-
-  for (const transaction of transactions) {
-    if (!transaction.date || !isDisplayedCashFlowTransaction(transaction)) continue;
-    months.add(transaction.date.substring(0, 7));
-    if (transaction.type === "income") totalIncome += transaction.amount;
-    if (transaction.type === "expense") totalExpense += transaction.amount;
+  for (const totals of totalsByMonth.values()) {
+    totalIncome += totals.totalIncome;
+    totalExpense += totals.totalExpense;
   }
 
-  return { totalIncome, totalExpense, months };
+  return { totalIncome, totalExpense, months: new Set(totalsByMonth.keys()) };
 }
 
 // Get the latest monthly summary (dynamically calculated from transactions, filtered by group)
@@ -462,7 +477,7 @@ export async function getMonthlySummaries(
     await getGroupCashFlowViewTransactions(db, groupId),
   );
 
-  // 全ての月に対してサマリーを生成（トランザクションがない月は0で埋める）
+  // 全ての月に対してサマリーを生成 (トランザクションがない月は0で埋める)
   const summaries = allMonths.map((month) => {
     const data = resultMap.get(month) || { regularIncome: 0, totalExpense: 0 };
     const transferIncome = transferIncomeMap.get(month) || 0;
@@ -625,12 +640,11 @@ export async function getMonthlyCategoryTotals(
           )
           .all();
 
-  // Transform results: transfers should be treated as income/expense based on classifyTransfer
-  // This matches the logic in getMonthlySummaryByMonth / getDeduplicatedTransferIncome
   type CategoryTotal = { category: string; type: "income" | "expense"; totalAmount: number };
   const categoryMap = new Map<string, CategoryTotal>();
 
   const accountIdSet = new Set(accountIds);
+  const transferClassifications = new Map<string, "income" | "expense" | null>();
   const transferTargetIds = [
     ...new Set(
       results.flatMap((transaction) =>
@@ -640,28 +654,12 @@ export async function getMonthlyCategoryTotals(
       ),
     ),
   ];
-  const normalTransactions =
-    transferTargetIds.length === 0
-      ? []
-      : await db
-          .select({
-            accountId: schema.transactions.accountId,
-            date: schema.transactions.date,
-            amount: schema.transactions.amount,
-            type: schema.transactions.type,
-            isTransfer: schema.transactions.isTransfer,
-          })
-          .from(schema.transactions)
-          .where(
-            and(
-              inArray(schema.transactions.accountId, transferTargetIds),
-              sql`${schema.transactions.type} IN ('income', 'expense')`,
-              like(schema.transactions.date, `${month}%`),
-              buildUncoveredGroupCashFlowDateCondition(periods),
-            ),
-          )
-          .all();
-  const normalTransactionKeys = createNormalTransactionMirrorKeys(normalTransactions);
+  const normalTransactionKeys = await getNormalTransactionMirrorKeys(
+    db,
+    transferTargetIds,
+    month,
+    periods,
+  );
 
   for (const r of results) {
     let effectiveCategory = r.category;
@@ -681,13 +679,14 @@ export async function getMonthlyCategoryTotals(
         continue;
       }
 
-      // classifyTransferで振替の分類を判定
-      const classification = await classifyTransfer(
-        db,
-        accountIdSet,
-        r.accountId,
-        r.transferTargetAccountId,
-      );
+      const pairKey = `${r.accountId}:${r.transferTargetAccountId}`;
+      if (!transferClassifications.has(pairKey)) {
+        transferClassifications.set(
+          pairKey,
+          await classifyTransfer(db, accountIdSet, r.accountId, r.transferTargetAccountId),
+        );
+      }
+      const classification = transferClassifications.get(pairKey) ?? null;
       if (classification === null) {
         // 内部振替として除外
         continue;
@@ -696,7 +695,6 @@ export async function getMonthlyCategoryTotals(
       effectiveType = classification;
     }
 
-    // Skip if category is still null (shouldn't happen after above logic)
     if (effectiveCategory === null) continue;
 
     const key = `${effectiveCategory}-${effectiveType}`;
@@ -814,7 +812,7 @@ export async function getYearToDateSummary(
           .groupBy(sql`substr(${schema.transactions.date}, 1, 7)`)
           .all();
 
-  // 重複除外した振替収入を取得（年全体）
+  // 重複除外した振替収入を取得 (年全体)
   const transferIncomeMap = await getDeduplicatedTransferIncome(
     db,
     accountIds,
@@ -825,7 +823,7 @@ export async function getYearToDateSummary(
   for (const amount of transferIncomeMap.values()) {
     transferIncome += amount;
   }
-  // 重複除外した振替支出を取得（年全体）
+  // 重複除外した振替支出を取得 (年全体)
   const transferExpenseMap = await getDeduplicatedTransferExpense(
     db,
     accountIds,

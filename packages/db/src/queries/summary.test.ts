@@ -352,7 +352,7 @@ describe("getMonthlySummaryByMonth", () => {
   it("取得済み表示で片方だけに現れる mirror 明細を1回だけ集計する", async () => {
     const accountId = await createTestAccount("Bank A");
     const externalAccountId = await createExternalAccount("External");
-    const transferId = await createTransaction({
+    await createTransaction({
       accountId: externalAccountId,
       date: "2025-06-15",
       amount: 10_000,
@@ -384,7 +384,9 @@ describe("getMonthlySummaryByMonth", () => {
       totalExpense: 10_000,
       totalIncome: 0,
     });
-    expect(transferId).not.toBe(normalTransactionId);
+    await expect(getTransactionsByMonth("2025-06", undefined, db)).resolves.toMatchObject([
+      { mfId: normalTransactionId, type: "expense", category: "Displayed expense" },
+    ]);
   });
 
   it("未取得日の通常明細が振替 mirror を置き換え、振替のみの記録は残す", async () => {

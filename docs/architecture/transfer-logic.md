@@ -28,6 +28,8 @@
 
 一覧、月別収支、年初来収支、カテゴリ別合計、固定費・変動費は、共通の日付範囲判定を使います。取得済み日付では保存済みの表示を集計し、期間外では従来のグループ口座と振替ロジックを使います。
 
+口座収支予測で使う `getTransactions` の `includeTransferTargetAccounts: true` 指定は、取得済み日付でも保存済み表示を使わず、生の取引と口座所属で判定します。
+
 チャット SQL sandbox の `transactions` も同じ範囲で表示内容を切り替えます。保存済み表示の振替は `is_internal_transfer = 1`、通常明細の mirror がある振替は `is_mirrored_transfer = 1` となり、どちらも収支から除外します。`group_cash_flow_periods` と `group_cash_flow_items` は sandbox に公開しません。
 
 ## 関連コード

@@ -195,6 +195,81 @@ describe("getTransactions", () => {
     });
   });
 
+  it("取得済み表示と未取得明細を合わせてlimitとstartDateを適用する", async () => {
+    const accountId = await createTestAccount("Bank A");
+    const olderDisplayedId = await createTransaction({
+      accountId,
+      date: "2025-04-10",
+      amount: 1_000,
+      type: "expense",
+    });
+    const newerDisplayedId = await createTransaction({
+      accountId,
+      date: "2025-04-12",
+      amount: 2_000,
+      type: "expense",
+    });
+    await createTransaction({
+      accountId,
+      date: "2025-04-09",
+      amount: 3_000,
+      type: "expense",
+    });
+    const newerUncoveredId = await createTransaction({
+      accountId,
+      date: "2025-04-13",
+      amount: 4_000,
+      type: "expense",
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-04",
+      periodStart: "2025-04-10",
+      periodEnd: "2025-04-12",
+      items: [
+        { mfId: olderDisplayedId, type: "expense" },
+        { mfId: newerDisplayedId, type: "expense" },
+      ],
+    });
+
+    await expect(getTransactions({ limit: 2 }, db)).resolves.toMatchObject([
+      { mfId: newerUncoveredId, date: "2025-04-13" },
+      { mfId: newerDisplayedId, date: "2025-04-12" },
+    ]);
+    await expect(getTransactions({ startDate: "2025-04-11" }, db)).resolves.toMatchObject([
+      { mfId: newerUncoveredId, date: "2025-04-13" },
+      { mfId: newerDisplayedId, date: "2025-04-12" },
+    ]);
+  });
+
+  it("重なる保存期間では新しい期間の表示を1件だけ返す", async () => {
+    const accountId = await createTestAccount("Bank A");
+    const transactionId = await createTransaction({
+      accountId,
+      date: "2025-04-15",
+      amount: 2_000,
+      type: "expense",
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-03",
+      periodStart: "2025-04-01",
+      periodEnd: "2025-04-30",
+      items: [{ mfId: transactionId, type: "expense", category: "Older view" }],
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-04",
+      periodStart: "2025-04-10",
+      periodEnd: "2025-04-20",
+      items: [{ mfId: transactionId, type: "income", category: "Newer view" }],
+    });
+
+    await expect(getTransactionsByMonth("2025-04", undefined, db)).resolves.toMatchObject([
+      { mfId: transactionId, type: "income", category: "Newer view" },
+    ]);
+  });
+
   it("取得済みの明細が0件の期間では元のグループ口座明細を表示しない", async () => {
     const accountId = await createTestAccount("Bank A");
     await createTransaction({

@@ -81,6 +81,17 @@ export function hasNormalTransactionMirror(
   );
 }
 
+export function buildNormalTransactionMirrorSqlCondition(
+  normalTransactionAlias: string,
+  transferAlias: string,
+): string {
+  return `${normalTransactionAlias}.account_id = ${transferAlias}.transfer_target_account_id
+    AND ${normalTransactionAlias}.date = ${transferAlias}.date
+    AND ABS(${normalTransactionAlias}.amount) = ABS(${transferAlias}.amount)
+    AND ${normalTransactionAlias}.type IN ('income', 'expense')
+    AND ${normalTransactionAlias}.is_transfer = 0`;
+}
+
 /**
  * グループ外からの振替を収入に変換する
  * MoneyForwardではグループによって同じトランザクションの表示が異なる。

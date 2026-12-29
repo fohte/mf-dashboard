@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   createNormalTransactionMirrorKeys,
+  buildNormalTransactionMirrorSqlCondition,
   createTransferMovementKey,
   hasNormalTransactionMirror,
   transformTransferToIncome,
@@ -40,6 +41,12 @@ describe("transfer mirror detection", () => {
         keys,
       ),
     ).toBe(false);
+  });
+
+  it("SQL mirror detection uses the same absolute amount comparison", () => {
+    expect(
+      buildNormalTransactionMirrorSqlCondition("normal_transaction", "source.transactions"),
+    ).toContain("ABS(normal_transaction.amount) = ABS(source.transactions.amount)");
   });
 });
 

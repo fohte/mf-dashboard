@@ -4,6 +4,7 @@ import { getDbPath } from "../db-path";
 import type { Db } from "../index";
 import * as schema from "../schema/schema";
 import { buildGroupCashFlowDateRangeSql } from "../shared/group-cash-flow-view";
+import { buildNormalTransactionMirrorSqlCondition } from "../shared/transfer";
 
 export const READ_ONLY_QUERY_MAX_ROWS = 200;
 export const READ_ONLY_QUERY_MAX_BYTES = 64 * 1024;
@@ -167,7 +168,7 @@ export function describeDatabaseSchema(): string {
 - chat query sandboxの${transactions}.is_internal_transfer = 1は、保存済みグループ表示で振替として表示された明細、または振替元・振替先が同じユーザー定義groupに属する内部振替を表し、収支集計から除外する
 - chat query sandboxの${transactions}.is_mirrored_transfer = 1は、同じ振替先口座・日付・金額の通常明細がある振替側の行であり、通常明細を優先して収支集計から除外する
 - chat query sandboxの${transactions}.transfer_counterparty_keyは振替相手口座の匿名stable keyであり、振替の重複排除にはraw IDではなくこの値を使用する
-- 未取得日の振替元または振替先の口座IDが未解決の振替はchat query sandboxから除外済みであり、収入・支出へ集計しない
+- 未取得日の振替のうち、振替元または振替先の口座IDが未解決のものはchat query sandboxから除外済みであり、収入・支出へ集計しない
 - chat query sandboxのaccounts・holdings・transactionsにあるmf_idは匿名化のため常にNULL。件数にはid、振替の重複排除にはtransfer_counterparty_keyを使用する
 - 月はsubstr(${transactions}.${schema.transactions.date.name}, 1, 7)でYYYY-MMとして取得できる
 - ${schema.transactions.category.name}が大カテゴリ、${schema.transactions.subCategory.name}が中カテゴリ、${schema.transactions.description.name}が個別明細の内容
@@ -432,6 +433,10 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
     "captured_period.period_start",
     "captured_period.period_end",
   );
+  const normalTransactionMirrorCondition = buildNormalTransactionMirrorSqlCondition(
+    "normal_transaction",
+    "source.transactions",
+  );
 
   return `
     ATTACH DATABASE ${sourceDatabase} AS source;
@@ -612,11 +617,7 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
           WHEN source.transactions.type = 'transfer' AND EXISTS (
             SELECT 1
             FROM source.transactions normal_transaction
-            WHERE normal_transaction.account_id = source.transactions.transfer_target_account_id
-              AND normal_transaction.date = source.transactions.date
-              AND normal_transaction.amount = source.transactions.amount
-              AND normal_transaction.type IN ('income', 'expense')
-              AND normal_transaction.is_transfer = 0
+            WHERE ${normalTransactionMirrorCondition}
           )
           THEN 1
           ELSE 0
