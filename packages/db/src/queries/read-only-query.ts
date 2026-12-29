@@ -3,6 +3,7 @@ import { getTableColumns, getTableName, isTable } from "drizzle-orm";
 import { getDbPath } from "../db-path";
 import type { Db } from "../index";
 import * as schema from "../schema/schema";
+import { buildGroupCashFlowDateRangeSql } from "../shared/group-cash-flow-view";
 
 export const READ_ONLY_QUERY_MAX_ROWS = 200;
 export const READ_ONLY_QUERY_MAX_BYTES = 64 * 1024;
@@ -159,17 +160,18 @@ export function describeDatabaseSchema(): string {
 
 リレーションと家計データの意味:
 - 金額は円。${transactions}.${schema.transactions.amount.name}は収入・支出とも常に正の値であり、符号から種別を判定してはいけない
-- 通常明細は${transactions}.${schema.transactions.type.name} = 'income'が収入・入金、'expense'が支出・出金、'transfer'が振替である。説明、カテゴリ、金額、口座残高の増減から種別を推測してはいけない
-- 振替元の${transactions}.${schema.transactions.accountId.name}だけが現在グループ内なら収入、${schema.transactions.transferTargetAccountId.name}だけが現在グループ内なら支出として扱う。両口座が同じユーザー定義グループ（group_id = '0'を除く）に属する内部振替は集計から除外する
-- 収支は上記で分類した収入合計から支出合計を引いた値であり、全取引の単純なSUMではない。同一の振替や対応する通常明細を重複集計しない
-- 通常の収支集計では${schema.transactions.isTransfer.name} = 0かつ${schema.transactions.isExcludedFromCalculation.name} = 0を使用する
-- chat query sandboxの${transactions}.is_internal_transfer = 1は、振替元・振替先が同じユーザー定義group（group_id = '0'を除く）に属する内部振替であり、収支集計から除外する
+- ${transactions}.${schema.transactions.type.name}は通常、'income'が収入・入金、'expense'が支出・出金、'transfer'が振替を表す。保存済みグループ表示の期間内では、${transactions}の種別・カテゴリ・中カテゴリ・振替状態・計算対象外状態がその表示に置き換わる
+- 保存済みグループ表示の期間内では、グループ画面に表示された明細だけが${transactions}に含まれる。表示されない明細は除かれ、口座が${groupAccounts}に無い明細も表示どおりに含まれる。未取得の日付では従来どおりグループ口座を基準に明細を選ぶ
+- 保存済みグループ表示の期間内は振替分類を推定しない。未取得の日付では振替元の${transactions}.${schema.transactions.accountId.name}だけがグループ内なら収入、${schema.transactions.transferTargetAccountId.name}だけがグループ内なら支出として扱う。両口座が同じユーザー定義グループ（group_id = '0'を除く）に属する内部振替は集計から除外する
+- 月別収支は、${transactions}.${schema.transactions.type.name}が'income'または'expense'で、${transactions}.${schema.transactions.isTransfer.name} = 0、${transactions}.${schema.transactions.isExcludedFromCalculation.name} = 0、${transactions}.is_internal_transfer = 0、${transactions}.is_mirrored_transfer = 0の明細を合計する。未取得日の振替だけは口座の所属で分類し、transfer_counterparty_key・日付・金額で重複を除く
+- chat query sandboxの${transactions}.is_internal_transfer = 1は、保存済みグループ表示で振替として表示された明細、または振替元・振替先が同じユーザー定義groupに属する内部振替を表し、収支集計から除外する
+- chat query sandboxの${transactions}.is_mirrored_transfer = 1は、同じ振替先口座・日付・金額の通常明細がある振替側の行であり、通常明細を優先して収支集計から除外する
 - chat query sandboxの${transactions}.transfer_counterparty_keyは振替相手口座の匿名stable keyであり、振替の重複排除にはraw IDではなくこの値を使用する
-- 振替元または振替先の口座IDが未解決の振替はchat query sandboxから除外済みであり、収入・支出へ集計しない
+- 未取得日の振替元または振替先の口座IDが未解決の振替はchat query sandboxから除外済みであり、収入・支出へ集計しない
 - chat query sandboxのaccounts・holdings・transactionsにあるmf_idは匿名化のため常にNULL。件数にはid、振替の重複排除にはtransfer_counterparty_keyを使用する
 - 月はsubstr(${transactions}.${schema.transactions.date.name}, 1, 7)でYYYY-MMとして取得できる
 - ${schema.transactions.category.name}が大カテゴリ、${schema.transactions.subCategory.name}が中カテゴリ、${schema.transactions.description.name}が個別明細の内容
-- chat query sandboxの${transactions}は現在グループの振替元または振替先口座に関係する行へ限定済み。明示的に絞る場合は${schema.transactions.accountId.name}または${schema.transactions.transferTargetAccountId.name}のいずれかを${groupAccounts}.${schema.groupAccounts.accountId.name}と照合し、${groupAccounts}.${schema.groupAccounts.groupId.name} = :groupIdを使用する
+- chat query sandboxの${transactions}は保存済みグループ表示期間内では表示された明細に限定され、未取得日では現在グループの振替元または振替先口座に関係する行へ限定済み。未取得日を明示的に絞る場合は${schema.transactions.accountId.name}または${schema.transactions.transferTargetAccountId.name}のいずれかを${groupAccounts}.${schema.groupAccounts.accountId.name}と照合し、${groupAccounts}.${schema.groupAccounts.groupId.name} = :groupIdを使用する
 - 現在グループの保有資産も${holdings}.${schema.holdings.accountId.name}を${groupAccounts}経由で絞る
 - 現在グループの総資産は${assetHistory}.${schema.assetHistory.groupId.name} = :groupIdで絞り、${schema.assetHistory.date.name}が最新の行の${schema.assetHistory.totalAssets.name}を使用する。保有銘柄の件数や評価額から総資産を推測・再計算しない
 - 総資産のカテゴリ内訳は最新の${assetHistory}を${assetHistoryCategories}.${schema.assetHistoryCategories.assetHistoryId.name} = ${assetHistory}.${schema.assetHistory.id.name}でJOINし、${schema.assetHistoryCategories.categoryName.name}と${schema.assetHistoryCategories.amount.name}を使用する
@@ -420,6 +422,16 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
     LIMIT 1
   `;
   const assetHistoryIds = `SELECT id FROM source.asset_history WHERE group_id = ${selectedGroup}`;
+  const capturedPeriodDateRange = buildGroupCashFlowDateRangeSql(
+    "captured_transaction.date",
+    "periods.period_start",
+    "periods.period_end",
+  );
+  const uncoveredPeriodDateRange = buildGroupCashFlowDateRangeSql(
+    "source.transactions.date",
+    "captured_period.period_start",
+    "captured_period.period_end",
+  );
 
   return `
     ATTACH DATABASE ${sourceDatabase} AS source;
@@ -482,7 +494,29 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
       FROM source.holdings
       WHERE id IN (SELECT holding_id FROM holding_values);
     CREATE TABLE transactions AS
-      WITH external_transfer_candidates AS (
+      WITH group_cash_flow_view AS (
+        SELECT
+          captured_transaction.id AS transaction_id,
+          items.mf_id,
+          items.type,
+          items.category,
+          items.sub_category,
+          items.is_transfer,
+          items.is_excluded_from_calculation,
+          periods.period_start,
+          periods.period_end,
+          ROW_NUMBER() OVER (
+            PARTITION BY captured_transaction.id
+            ORDER BY periods.period_start DESC, periods.id DESC
+          ) AS view_rank
+        FROM source.group_cash_flow_items items
+        JOIN source.group_cash_flow_periods periods ON periods.id = items.period_id
+        JOIN source.transactions captured_transaction
+          ON captured_transaction.mf_id = items.mf_id
+          AND ${capturedPeriodDateRange}
+        WHERE periods.group_id = ${selectedGroup}
+      ),
+      external_transfer_candidates AS (
         SELECT
           transfer_target_account_id AS external_account_id
         FROM source.transactions
@@ -497,6 +531,23 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
         WHERE type = 'transfer'
           AND account_id NOT IN (${accountIds})
           AND transfer_target_account_id IN (${accountIds})
+        UNION
+        SELECT
+          CASE
+            WHEN view_transaction.account_id IN (${accountIds})
+              THEN view_transaction.transfer_target_account_id
+            ELSE view_transaction.account_id
+          END AS external_account_id
+        FROM source.transactions view_transaction
+        JOIN group_cash_flow_view view_item
+          ON view_item.transaction_id = view_transaction.id
+          AND view_item.view_rank = 1
+        WHERE view_item.is_transfer = 1
+          AND view_transaction.transfer_target_account_id IS NOT NULL
+          AND NOT (
+            view_transaction.account_id IN (${accountIds})
+            AND view_transaction.transfer_target_account_id IN (${accountIds})
+          )
       ),
       external_transfer_accounts AS (
         SELECT
@@ -509,19 +560,33 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
         NULL AS mf_id,
         date,
         CASE WHEN account_id IN (${accountIds}) THEN account_id END AS account_id,
-        category,
-        sub_category,
+        CASE WHEN group_cash_flow_view.mf_id IS NOT NULL
+          THEN group_cash_flow_view.category ELSE source.transactions.category END
+          AS category,
+        CASE WHEN group_cash_flow_view.mf_id IS NOT NULL
+          THEN group_cash_flow_view.sub_category ELSE source.transactions.sub_category END
+          AS sub_category,
         description,
         amount,
-        type,
-        is_transfer,
-        is_excluded_from_calculation,
+        CASE WHEN group_cash_flow_view.mf_id IS NOT NULL
+          THEN group_cash_flow_view.type ELSE source.transactions.type END AS type,
+        CASE
+          WHEN group_cash_flow_view.mf_id IS NOT NULL THEN group_cash_flow_view.is_transfer
+          ELSE source.transactions.is_transfer
+        END AS is_transfer,
+        CASE
+          WHEN group_cash_flow_view.mf_id IS NOT NULL
+            THEN group_cash_flow_view.is_excluded_from_calculation
+          ELSE source.transactions.is_excluded_from_calculation
+        END AS is_excluded_from_calculation,
         CASE WHEN transfer_target_account_id IN (${accountIds}) THEN transfer_target END
           AS transfer_target,
         CASE WHEN transfer_target_account_id IN (${accountIds}) THEN transfer_target_account_id END
           AS transfer_target_account_id,
         CASE
-          WHEN type <> 'transfer' THEN NULL
+          WHEN (CASE WHEN group_cash_flow_view.mf_id IS NOT NULL
+            THEN group_cash_flow_view.type ELSE source.transactions.type END)
+            <> 'transfer' THEN NULL
           WHEN account_id IN (${accountIds}) AND transfer_target_account_id IN (${accountIds})
             THEN 'account:' || transfer_target_account_id
           WHEN external_transfer_accounts.anonymized_id IS NOT NULL
@@ -529,7 +594,8 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
           ELSE 'external:unknown'
         END AS transfer_counterparty_key,
         CASE
-          WHEN type = 'transfer' AND EXISTS (
+          WHEN group_cash_flow_view.mf_id IS NOT NULL THEN group_cash_flow_view.is_transfer
+          WHEN source.transactions.type = 'transfer' AND EXISTS (
             SELECT 1
             FROM source.group_accounts source_group
             JOIN source.group_accounts target_group
@@ -541,6 +607,20 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
           THEN 1
           ELSE 0
         END AS is_internal_transfer,
+        CASE
+          WHEN group_cash_flow_view.mf_id IS NOT NULL THEN 0
+          WHEN source.transactions.type = 'transfer' AND EXISTS (
+            SELECT 1
+            FROM source.transactions normal_transaction
+            WHERE normal_transaction.account_id = source.transactions.transfer_target_account_id
+              AND normal_transaction.date = source.transactions.date
+              AND normal_transaction.amount = source.transactions.amount
+              AND normal_transaction.type IN ('income', 'expense')
+              AND normal_transaction.is_transfer = 0
+          )
+          THEN 1
+          ELSE 0
+        END AS is_mirrored_transfer,
         created_at,
         updated_at
       FROM source.transactions
@@ -551,14 +631,29 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
               THEN source.transactions.transfer_target_account_id
             ELSE source.transactions.account_id
           END
+      LEFT JOIN group_cash_flow_view
+        ON group_cash_flow_view.transaction_id = source.transactions.id
+        AND group_cash_flow_view.view_rank = 1
       WHERE (
-        (type = 'transfer' AND (
-          account_id IN (${accountIds}) OR transfer_target_account_id IN (${accountIds})
-        ))
-        OR (type <> 'transfer' AND account_id IN (${accountIds}))
+        group_cash_flow_view.mf_id IS NOT NULL
+        OR (
+          (
+            (source.transactions.type = 'transfer' AND (
+              account_id IN (${accountIds}) OR transfer_target_account_id IN (${accountIds})
+            ))
+            OR (source.transactions.type <> 'transfer' AND account_id IN (${accountIds}))
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM source.group_cash_flow_periods captured_period
+            WHERE captured_period.group_id = ${selectedGroup}
+              AND ${uncoveredPeriodDateRange}
+          )
+        )
       )
         AND (
-          type <> 'transfer'
+          group_cash_flow_view.mf_id IS NOT NULL
+          OR source.transactions.type <> 'transfer'
           OR (account_id IS NOT NULL AND transfer_target_account_id IS NOT NULL)
         );
     CREATE TABLE asset_history AS

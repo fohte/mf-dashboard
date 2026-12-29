@@ -6,6 +6,7 @@ import {
   closeTestDb,
   TEST_GROUP_ID,
   createTestGroup,
+  createTestGroupCashFlowPeriod,
 } from "../test-helpers";
 import {
   getMonthlySummaryByMonth,
@@ -24,6 +25,7 @@ import {
   getDeduplicatedTransferIncome,
   getDeduplicatedTransferExpense,
 } from "./summary";
+import { getTransactionsByMonth } from "./transaction";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
 let db: Db;
@@ -121,12 +123,13 @@ async function createTransaction(data: {
   transferTargetAccountId?: number;
   isExcludedFromCalculation?: boolean;
   isTransfer?: boolean;
-}) {
+}): Promise<string> {
   const now = new Date().toISOString();
+  const mfId = `tx_${Date.now()}_${Math.random()}`;
   await db
     .insert(schema.transactions)
     .values({
-      mfId: `tx_${Date.now()}_${Math.random()}`,
+      mfId,
       date: data.date,
       accountId: data.accountId,
       category: data.category ?? null,
@@ -141,6 +144,7 @@ async function createTransaction(data: {
       updatedAt: now,
     })
     .run();
+  return mfId;
 }
 
 async function createSpendingTarget(
@@ -163,6 +167,261 @@ async function createSpendingTarget(
 }
 
 describe("getMonthlySummaryByMonth", () => {
+  it("取得済み日付は保存表示、同じ暦月の未取得日付は従来の集計を使う", async () => {
+    const accountId = await createTestAccount("Bank A");
+    const displayedTransferId = await createTransaction({
+      accountId,
+      date: "2025-04-15",
+      amount: 7_000,
+      type: "transfer",
+      transferTargetAccountId: await createExternalAccount("External A"),
+    });
+    await createTransaction({
+      accountId,
+      date: "2025-04-16",
+      amount: 90_000,
+      type: "income",
+      category: "Hidden category",
+    });
+    const excludedId = await createTransaction({
+      accountId,
+      date: "2025-04-17",
+      amount: 40_000,
+      type: "expense",
+      category: "Raw excluded category",
+    });
+    await createTransaction({
+      accountId,
+      date: "2025-04-10",
+      amount: 2_000,
+      type: "income",
+      category: "Uncovered income",
+    });
+    await createSpendingTarget("Displayed fixed category", "fixed", 1);
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-04",
+      periodStart: "2025-04-14",
+      periodEnd: "2025-04-20",
+      items: [
+        {
+          mfId: displayedTransferId,
+          type: "expense",
+          category: "Displayed fixed category",
+          subCategory: "Displayed subcategory",
+        },
+        {
+          mfId: excludedId,
+          type: "expense",
+          category: "Displayed excluded category",
+          isExcludedFromCalculation: true,
+        },
+      ],
+    });
+
+    const summary = await getMonthlySummaryByMonth("2025-04", undefined, db);
+    expect(summary).toMatchObject({ totalIncome: 2_000, totalExpense: 7_000, netIncome: -5_000 });
+    const displayedTransactions = await getTransactionsByMonth("2025-04", undefined, db);
+    const displayedIncome = displayedTransactions
+      .filter(
+        ({ type, isTransfer, isExcludedFromCalculation }) =>
+          type === "income" && !isTransfer && !isExcludedFromCalculation,
+      )
+      .reduce((total, { amount }) => total + amount, 0);
+    const displayedExpense = displayedTransactions
+      .filter(
+        ({ type, isTransfer, isExcludedFromCalculation }) =>
+          type === "expense" && !isTransfer && !isExcludedFromCalculation,
+      )
+      .reduce((total, { amount }) => total + amount, 0);
+    expect({ displayedIncome, displayedExpense }).toEqual({
+      displayedIncome: 2_000,
+      displayedExpense: 7_000,
+    });
+    expect(await getMonthlyCategoryTotals("2025-04", undefined, db)).toEqual([
+      {
+        month: "2025-04",
+        category: "Uncovered income",
+        type: "income",
+        totalAmount: 2_000,
+      },
+      {
+        month: "2025-04",
+        category: "Displayed fixed category",
+        type: "expense",
+        totalAmount: 7_000,
+      },
+    ]);
+    expect(await getExpenseByFixedVariable("2025-04", undefined, db)).toMatchObject({
+      fixed: { total: 7_000 },
+      variable: { total: 0 },
+    });
+    expect(await getYearToDateSummary({ year: 2025 }, db)).toMatchObject({
+      totalIncome: 2_000,
+      totalExpense: 7_000,
+      balance: -5_000,
+      monthCount: 1,
+    });
+    expect(
+      (await getMonthlySummaries(undefined, db)).find(({ month }) => month === "2025-04"),
+    ).toMatchObject({ totalIncome: 2_000, totalExpense: 7_000, netIncome: -5_000 });
+  });
+
+  it("取得済み期間に明細がない月は元の明細を除外して0円を返す", async () => {
+    const accountId = await createTestAccount("Bank A");
+    await createTransaction({
+      accountId,
+      date: "2025-05-15",
+      amount: 12_000,
+      type: "expense",
+      category: "Hidden category",
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-05",
+      periodStart: "2025-05-01",
+      periodEnd: "2025-05-31",
+      items: [],
+    });
+
+    await expect(getMonthlySummaryByMonth("2025-05", undefined, db)).resolves.toMatchObject({
+      totalIncome: 0,
+      totalExpense: 0,
+      netIncome: 0,
+    });
+    await expect(getMonthlyCategoryTotals("2025-05", undefined, db)).resolves.toEqual([]);
+  });
+
+  it("口座がないグループでは保存期間のない月を未取得として扱う", async () => {
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-05",
+      periodStart: "2025-05-01",
+      periodEnd: "2025-05-31",
+      items: [],
+    });
+
+    await expect(getMonthlySummaryByMonth("2025-05", undefined, db)).resolves.toMatchObject({
+      totalIncome: 0,
+      totalExpense: 0,
+    });
+    await expect(getMonthlySummaryByMonth("2025-06", undefined, db)).resolves.toBeUndefined();
+  });
+
+  it("取引日の期間範囲で判定し、月選択肢の開始月は変えない", async () => {
+    const accountId = await createTestAccount("Bank A");
+    const displayedTransactionId = await createTransaction({
+      accountId,
+      date: "2025-04-10",
+      amount: 4_000,
+      type: "transfer",
+    });
+    await createTransaction({
+      accountId,
+      date: "2025-04-26",
+      amount: 2_500,
+      type: "expense",
+      category: "Uncovered expense",
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-03",
+      periodStart: "2025-03-26",
+      periodEnd: "2025-04-25",
+      items: [
+        {
+          mfId: displayedTransactionId,
+          type: "income",
+          category: "Displayed income",
+        },
+      ],
+    });
+
+    expect(
+      (await getTransactionsByMonth("2025-04", undefined, db)).map(({ date }) => date).sort(),
+    ).toEqual(["2025-04-10", "2025-04-26"]);
+    await expect(getMonthlySummaryByMonth("2025-04", undefined, db)).resolves.toMatchObject({
+      totalIncome: 4_000,
+      totalExpense: 2_500,
+    });
+    const availableMonths = await getAvailableMonths(undefined, db);
+    expect(availableMonths.some(({ month }) => month === "2025-04")).toBe(true);
+    expect(availableMonths.some(({ month }) => month === "2025-03")).toBe(false);
+  });
+
+  it("取得済み表示で片方だけに現れる mirror 明細を1回だけ集計する", async () => {
+    const accountId = await createTestAccount("Bank A");
+    const externalAccountId = await createExternalAccount("External");
+    const transferId = await createTransaction({
+      accountId: externalAccountId,
+      date: "2025-06-15",
+      amount: 10_000,
+      type: "transfer",
+      transferTargetAccountId: accountId,
+    });
+    const normalTransactionId = await createTransaction({
+      accountId,
+      date: "2025-06-15",
+      amount: 10_000,
+      type: "expense",
+      category: "Displayed expense",
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2025-06",
+      periodStart: "2025-06-01",
+      periodEnd: "2025-06-30",
+      items: [
+        {
+          mfId: normalTransactionId,
+          type: "expense",
+          category: "Displayed expense",
+        },
+      ],
+    });
+
+    await expect(getMonthlySummaryByMonth("2025-06", undefined, db)).resolves.toMatchObject({
+      totalExpense: 10_000,
+      totalIncome: 0,
+    });
+    expect(transferId).not.toBe(normalTransactionId);
+  });
+
+  it("未取得日の通常明細が振替 mirror を置き換え、振替のみの記録は残す", async () => {
+    const accountId = await createTestAccount("Bank A");
+    const mirroredTargetId = await createExternalAccount("External A");
+    const transferOnlyTargetId = await createExternalAccount("External B");
+    await createTransaction({
+      accountId,
+      date: "2025-07-15",
+      amount: 10_000,
+      type: "transfer",
+      transferTargetAccountId: mirroredTargetId,
+    });
+    await createTransaction({
+      accountId: mirroredTargetId,
+      date: "2025-07-15",
+      amount: 10_000,
+      type: "expense",
+      category: "External expense",
+    });
+    await createTransaction({
+      accountId,
+      date: "2025-07-16",
+      amount: 8_000,
+      type: "transfer",
+      transferTargetAccountId: transferOnlyTargetId,
+    });
+
+    await expect(getMonthlySummaryByMonth("2025-07", undefined, db)).resolves.toMatchObject({
+      totalIncome: 8_000,
+      totalExpense: 0,
+    });
+    await expect(getMonthlyCategoryTotals("2025-07", undefined, db)).resolves.toEqual([
+      { month: "2025-07", category: "収入", type: "income", totalAmount: 8_000 },
+    ]);
+  });
+
   it("指定月の収支サマリーを返す", async () => {
     const accountId = await createTestAccount("Bank A");
     await createTransaction({

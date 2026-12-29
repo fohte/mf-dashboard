@@ -4,8 +4,18 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { schema } from "../index";
-import { closeTestDb, createTestDb, resetTestDb } from "../test-helpers";
-import { executeReadOnlyQuery, normalizeReadOnlySql } from "./read-only-query";
+import {
+  closeTestDb,
+  createTestDb,
+  createTestGroupCashFlowPeriod,
+  resetTestDb,
+} from "../test-helpers";
+import {
+  describeDatabaseSchema,
+  executeReadOnlyQuery,
+  normalizeReadOnlySql,
+} from "./read-only-query";
+import { getMonthlySummaryByMonth } from "./summary";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
 let db: Db;
@@ -109,6 +119,281 @@ beforeEach(async () => {
 });
 
 describe("executeReadOnlyQuery", () => {
+  it("sandbox transfer rows match monthly summary mirror and transfer-only handling", async () => {
+    const accounts = await db.query.accounts.findMany();
+    const groupAccount = accounts.find(({ mfId }) => mfId === "account-a");
+    const outsideAccount = accounts.find(({ mfId }) => mfId === "account-b");
+    if (!groupAccount || !outsideAccount) throw new Error("Test accounts were not created.");
+    const now = new Date().toISOString();
+    await db.insert(schema.transactions).values([
+      {
+        mfId: "transfer-mirror",
+        date: "2026-07-10",
+        accountId: outsideAccount.id,
+        transferTargetAccountId: groupAccount.id,
+        description: "Mirrored transfer",
+        amount: 3_000,
+        type: "transfer",
+        isTransfer: true,
+        isExcludedFromCalculation: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        mfId: "transfer-only",
+        date: "2026-07-12",
+        accountId: outsideAccount.id,
+        transferTargetAccountId: groupAccount.id,
+        description: "Transfer only item",
+        amount: 1_200,
+        type: "transfer",
+        isTransfer: true,
+        isExcludedFromCalculation: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+
+    const transferRows = await executeReadOnlyQuery(
+      db,
+      `SELECT description, is_mirrored_transfer
+       FROM transactions
+       WHERE type = 'transfer'
+       ORDER BY date`,
+      "group-a",
+      databasePath,
+    );
+    expect(transferRows.rows).toEqual([
+      { description: "Mirrored transfer", is_mirrored_transfer: 1 },
+      { description: "Transfer only item", is_mirrored_transfer: 0 },
+    ]);
+
+    const query = await executeReadOnlyQuery(
+      db,
+      `WITH transfer_rows AS (
+         SELECT date, amount, account_id, transfer_counterparty_key,
+                CASE
+                  WHEN account_id IN (
+                    SELECT account_id FROM group_accounts WHERE group_id = 'group-a'
+                  ) THEN 'income'
+                  WHEN transfer_target_account_id IN (
+                    SELECT account_id FROM group_accounts WHERE group_id = 'group-a'
+                  ) THEN 'expense'
+                END AS flow_type,
+                ROW_NUMBER() OVER (
+                  PARTITION BY date, amount, account_id, transfer_counterparty_key
+                  ORDER BY id
+                ) AS movement_rank
+         FROM transactions
+         WHERE type = 'transfer'
+           AND is_internal_transfer = 0
+           AND is_mirrored_transfer = 0
+       )
+       SELECT
+         SUM(CASE WHEN type = 'income' AND is_transfer = 0
+                    AND is_excluded_from_calculation = 0 AND is_internal_transfer = 0
+                    AND is_mirrored_transfer = 0 THEN amount ELSE 0 END)
+           + COALESCE((
+             SELECT SUM(amount) FROM transfer_rows
+             WHERE flow_type = 'income' AND movement_rank = 1
+           ), 0) AS total_income,
+         SUM(CASE WHEN type = 'expense' AND is_transfer = 0
+                    AND is_excluded_from_calculation = 0 AND is_internal_transfer = 0
+                    AND is_mirrored_transfer = 0 THEN amount ELSE 0 END)
+           + COALESCE((
+             SELECT SUM(amount) FROM transfer_rows
+             WHERE flow_type = 'expense' AND movement_rank = 1
+           ), 0) AS total_expense
+       FROM transactions
+       WHERE substr(date, 1, 7) = '2026-07'`,
+      "group-a",
+      databasePath,
+    );
+    const monthlySummary = await getMonthlySummaryByMonth("2026-07", "group-a", db);
+    expect(query.rows).toEqual([
+      {
+        total_income: monthlySummary?.totalIncome,
+        total_expense: monthlySummary?.totalExpense,
+      },
+    ]);
+    expect(monthlySummary).toMatchObject({ totalIncome: 0, totalExpense: 4_200 });
+  });
+
+  it("saved group views project captured rows and month totals match the summary query", async () => {
+    const now = new Date().toISOString();
+    const groupAccount = await db.query.accounts.findFirst({
+      where: eq(schema.accounts.mfId, "account-a"),
+    });
+    const outsideAccount = await db.query.accounts.findFirst({
+      where: eq(schema.accounts.mfId, "account-b"),
+    });
+    if (!groupAccount || !outsideAccount) throw new Error("Test accounts were not created.");
+
+    await db.insert(schema.transactions).values([
+      {
+        mfId: "transaction-hidden",
+        date: "2026-07-11",
+        accountId: groupAccount.id,
+        category: "Hidden category",
+        description: "Hidden item",
+        amount: 9_000,
+        type: "expense",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        mfId: "transaction-outside-view",
+        date: "2026-07-12",
+        accountId: outsideAccount.id,
+        category: "Raw outside category",
+        description: "Outside displayed item",
+        amount: 2_000,
+        type: "expense",
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        mfId: "transaction-displayed-transfer",
+        date: "2026-07-11",
+        accountId: groupAccount.id,
+        category: "Raw category",
+        description: "Displayed transfer",
+        amount: 1_500,
+        type: "expense",
+        transferTargetAccountId: outsideAccount.id,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        mfId: "transaction-uncovered",
+        date: "2026-07-08",
+        accountId: groupAccount.id,
+        category: "Uncovered category",
+        description: "Uncovered item",
+        amount: 500,
+        type: "expense",
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: "group-a",
+      month: "2026-07",
+      periodStart: "2026-07-09",
+      periodEnd: "2026-07-12",
+      items: [
+        {
+          mfId: "transaction-a",
+          type: "income",
+          category: "Displayed income category",
+          subCategory: "Displayed income subcategory",
+        },
+        {
+          mfId: "transaction-outside-view",
+          type: "expense",
+          category: "Displayed expense category",
+          subCategory: "Displayed expense subcategory",
+        },
+        {
+          mfId: "transaction-displayed-transfer",
+          type: "transfer",
+          isTransfer: true,
+        },
+      ],
+    });
+
+    const rows = await executeReadOnlyQuery(
+      db,
+      `SELECT description, type, category, sub_category, amount, is_transfer,
+              is_excluded_from_calculation, is_internal_transfer
+       FROM transactions
+       ORDER BY date, description`,
+      "group-a",
+      databasePath,
+    );
+    expect(rows.rows).toEqual([
+      {
+        description: "Uncovered item",
+        type: "expense",
+        category: "Uncovered category",
+        sub_category: null,
+        amount: 500,
+        is_transfer: 0,
+        is_excluded_from_calculation: 0,
+        is_internal_transfer: 0,
+      },
+      {
+        description: "店舗 A",
+        type: "income",
+        category: "Displayed income category",
+        sub_category: "Displayed income subcategory",
+        amount: 3_000,
+        is_transfer: 0,
+        is_excluded_from_calculation: 0,
+        is_internal_transfer: 0,
+      },
+      {
+        description: "Displayed transfer",
+        type: "transfer",
+        category: null,
+        sub_category: null,
+        amount: 1_500,
+        is_transfer: 1,
+        is_excluded_from_calculation: 0,
+        is_internal_transfer: 1,
+      },
+      {
+        description: "Outside displayed item",
+        type: "expense",
+        category: "Displayed expense category",
+        sub_category: "Displayed expense subcategory",
+        amount: 2_000,
+        is_transfer: 0,
+        is_excluded_from_calculation: 0,
+        is_internal_transfer: 0,
+      },
+    ]);
+    await expect(
+      executeReadOnlyQuery(
+        db,
+        "SELECT transfer_counterparty_key FROM transactions WHERE description = 'Displayed transfer'",
+        "group-a",
+        databasePath,
+      ),
+    ).resolves.toMatchObject({
+      rows: [{ transfer_counterparty_key: expect.stringMatching(/^external:\d+$/) }],
+    });
+
+    const summaryQuery = await executeReadOnlyQuery(
+      db,
+      `SELECT
+         SUM(CASE WHEN type = 'income' AND is_transfer = 0
+                    AND is_excluded_from_calculation = 0 AND is_internal_transfer = 0
+                    AND is_mirrored_transfer = 0 THEN amount ELSE 0 END) AS total_income,
+         SUM(CASE WHEN type = 'expense' AND is_transfer = 0
+                    AND is_excluded_from_calculation = 0 AND is_internal_transfer = 0
+                    AND is_mirrored_transfer = 0 THEN amount ELSE 0 END) AS total_expense
+       FROM transactions
+       WHERE substr(date, 1, 7) = '2026-07'`,
+      "group-a",
+      databasePath,
+    );
+    const monthlySummary = await getMonthlySummaryByMonth("2026-07", "group-a", db);
+    expect(summaryQuery.rows).toEqual([
+      {
+        total_income: monthlySummary?.totalIncome,
+        total_expense: monthlySummary?.totalExpense,
+      },
+    ]);
+    expect(monthlySummary).toMatchObject({ totalIncome: 3_000, totalExpense: 2_500 });
+  });
+
+  it("schema explanation documents captured views and transfer mirrors", () => {
+    const description = describeDatabaseSchema();
+    expect(description).toContain("保存済みグループ表示の期間内");
+    expect(description).toContain("is_mirrored_transfer = 0");
+  });
+
   it("bindしたgroupIdを使う自由なSELECTを実行する", async () => {
     const result = await executeReadOnlyQuery(
       db,
