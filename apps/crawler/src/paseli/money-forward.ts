@@ -259,6 +259,7 @@ export async function submitPaseliTransferTarget(page: Page, accountHash: string
   try {
     await page
       .locator("[name='user_asset_act[partner_sub_account_id_hash]']")
+      .first()
       .waitFor({ state: "attached" });
     // The form has no reliable DOM signal that dependent account options have finished updating.
     await page.waitForTimeout(2000);

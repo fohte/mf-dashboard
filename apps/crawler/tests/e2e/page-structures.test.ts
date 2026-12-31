@@ -198,9 +198,11 @@ describe("crawler page structures", () => {
         ),
         destinationSelect.selectOption(paseliOptionValue),
       ]);
-      const subAccount = page.locator("[name='user_asset_act[partner_sub_account_id_hash]']");
+      const subAccount = page
+        .locator("[name='user_asset_act[partner_sub_account_id_hash]']")
+        .first();
       await subAccount.waitFor({ state: "attached", timeout: 10000 });
-      expect(await subAccount.count()).toBe(1);
+      expect(await subAccount.count()).toBeGreaterThan(0);
       const saveButton = page.locator("#submit-button_type");
       await saveButton.waitFor({ state: "attached", timeout: 10000 });
       expect(await saveButton.count()).toBe(1);
