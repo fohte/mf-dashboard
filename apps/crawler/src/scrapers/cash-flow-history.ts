@@ -27,6 +27,12 @@ const CASH_FLOW_AJAX_STATE = "__mfDashboardCashFlowAjax";
 const CASH_FLOW_AMOUNT_PATTERN =
   /^(?:(?:[+\-−▲][¥$]?)|(?:[¥$][+\-−▲]?))?(?:\d{1,3}(?:,\d{3})+|\d+)(?:円)?$/;
 
+export interface CashFlowPeriod {
+  month: string;
+  periodStart: string;
+  periodEnd: string;
+}
+
 function incompleteCashFlowRow(fields: string[]): Error {
   return new Error(`Incomplete cash flow transaction row (${fields.join(", ")})`);
 }
@@ -100,6 +106,12 @@ async function readDisplayedCashFlowState(
       ),
   ]);
   return getDisplayedCashFlowState(headerText, csvHref);
+}
+
+export async function readDisplayedCashFlowPeriod(page: Page): Promise<CashFlowPeriod> {
+  const period = await readDisplayedCashFlowState(page);
+  if (!period) throw new Error("Could not determine the displayed cash flow month.");
+  return period;
 }
 
 export async function ensureCurrentCashFlowView(
@@ -179,6 +191,32 @@ export async function waitForCashFlowFetchApplied(
       }, CASH_FLOW_AJAX_STATE)
       .catch(() => undefined);
   }
+}
+
+export async function moveCashFlowPeriod(
+  page: Page,
+  direction: "previous" | "next",
+): Promise<CashFlowPeriod | null> {
+  const currentPeriod = await readDisplayedCashFlowPeriod(page);
+  const buttonSelector =
+    direction === "previous"
+      ? "button.fc-button-prev, span.fc-button-prev"
+      : "button.fc-button-next, span.fc-button-next";
+  const button = page.locator(buttonSelector).first();
+
+  await waitForCashFlowFetchApplied(page, async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (candidate) => candidate.url().includes("/cf/fetch") && candidate.status() === 200,
+      ),
+      button.click(),
+    ]);
+    const failure = await response.finished();
+    if (failure) throw failure;
+  });
+
+  const nextPeriod = await readDisplayedCashFlowPeriod(page);
+  return nextPeriod.month === currentPeriod.month ? null : nextPeriod;
 }
 
 async function getText(locator: Locator, timeout = TEXT_TIMEOUT): Promise<string> {
@@ -507,15 +545,8 @@ export function buildMonthRange(month: string): { from: string; to: string } {
 /**
  * CSV linkから現在表示中の月を取得
  */
-async function getMonthFromCsvLink(page: Page): Promise<string | null> {
-  const csvLink = await getOptionalAttribute(page.locator("a[href*='/cf/csv']").first(), "href");
-  return parseCashFlowMonthCsvHref(csvLink);
-}
-
 async function getDisplayedCashFlowMonth(page: Page): Promise<string> {
-  const csvMonth = await getMonthFromCsvLink(page);
-  if (csvMonth) return csvMonth;
-  return (await detectMonth(page)).month;
+  return ((await readDisplayedCashFlowState(page)) ?? (await detectMonth(page))).month;
 }
 
 /**
@@ -552,23 +583,8 @@ export async function scrapeCashFlowHistory(
 
       if (i < monthsToScrape - 1) {
         const currentMonth = await getDisplayedCashFlowMonth(page);
-        const prevButton = page.locator("button.fc-button-prev, span.fc-button-prev").first();
-
-        // 月が変わるまで待機（CSV linkのURLパラメータで判定）
-        // クリックで /cf/fetch が発火するため、取りこぼさないよう先にリスナーを登録し、
-        // レスポンス到着後にCSV linkの月パラメータが変わったかを確認する
-        await waitForCashFlowFetchApplied(page, async () => {
-          const [fetchResponse] = await Promise.all([
-            page.waitForResponse((res) => res.url().includes("/cf/fetch") && res.status() === 200),
-            prevButton.click(),
-          ]);
-          const responseFailure = await fetchResponse.finished();
-          if (responseFailure) throw responseFailure;
-        });
-
-        // /cf/fetch 後も月が変わらなければ、これ以上データがないことを意味する
-        const newMonth = await getDisplayedCashFlowMonth(page);
-        if (newMonth === currentMonth) {
+        const previousPeriod = await moveCashFlowPeriod(page, "previous");
+        if (!previousPeriod) {
           log(`  No more months available after ${currentMonth}, stopping.`);
           await callbacks.onMonthComplete?.(targetMonth);
           break;

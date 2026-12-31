@@ -57,6 +57,12 @@ describe("PASELI payment reconciliation", () => {
     ).toBe(true);
   });
 
+  test("matches the specified fields regardless of the account name", () => {
+    expect(
+      isMatchingPaseliExpense(cashFlowItem("mf-a", { accountName: "Account A" }), payment(1)),
+    ).toBe(true);
+  });
+
   test("does not match income or transfer rows", () => {
     const source = payment(1);
 
@@ -104,6 +110,6 @@ describe("PASELI payment reconciliation", () => {
   test("fails count verification without exposing transaction details", () => {
     expect(() =>
       verifyPaseliPaymentMappings(groupPaseliPayments([payment(1)]), [], new Set(), "2025-02"),
-    ).toThrow("PASELI payment count verification failed for accounting month 2025-02.");
+    ).toThrow(/^PASELI payment count verification failed for accounting month 2025-02\.$/);
   });
 });

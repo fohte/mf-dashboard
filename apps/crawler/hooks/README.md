@@ -17,7 +17,9 @@ Hook の失敗理由は進捗には表示されません。ログには失敗し
 
 ## PASELI 利用明細の登録
 
-`20-paseli-payments.ts` は `CRAWLERS_API_URL` から PASELI の利用明細を取得します。環境変数がない場合は何もせず、crawlers で PASELI が無効の場合はその状態をログに出して Money Forward への登録を省略します。crawlers の PASELI crawler を有効にすると、利用明細の登録が始まります。
+`20-paseli-payments.ts` は `CRAWLERS_API_URL` で指定した HTTP API を使い、PASELI 取得を開始し、状態を確認して、利用明細を取得します。API には `POST /api/crawl/paseli`、`GET /api/crawl/paseli/status`、`GET /api/paseli/transactions?from=YYYY-MM-DD` が必要です。環境変数がない場合は何もせず、API が PASELI 取得は無効だと返した場合は、その状態をログに出して登録を省略します。
+
+Docker Compose では `.env` に `CRAWLERS_API_URL` を設定します。PASELI 利用明細を登録するには、Money Forward の支出元候補に「PASELI」で始まる口座がちょうど 1 つ必要です。API で PASELI 取得を有効にすると、未登録の利用明細が Money Forward に登録されます。
 
 ## hook の作り方
 

@@ -8,14 +8,13 @@ import { registerCashFlowRefetchMonth } from "@mf-dashboard/db/repository/transa
 import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Page } from "playwright";
 import { getHistoryMaxMonthsFromAnchor, getHistoryMonthFromAnchor } from "../history-months.js";
-import { info } from "../logger.js";
+import { info, warn } from "../logger.js";
 import {
+  type CashFlowPeriod,
   ensureCurrentCashFlowView,
   extractCashFlowFromPage,
-  parseCashFlowMonthCsvHref,
-  parseCashFlowMonthHeader,
-  resolveCashFlowPeriod,
-  waitForCashFlowFetchApplied,
+  moveCashFlowPeriod,
+  readDisplayedCashFlowPeriod,
 } from "../scrapers/cash-flow-history.js";
 import { createGroupScope, NO_GROUP_ID, switchGroup } from "../scrapers/group.js";
 import { crawlAndReadPaseliTransactions, type PaseliTransaction } from "./api.js";
@@ -25,12 +24,6 @@ import {
   selectPendingPaseliPayments,
   verifyPaseliPaymentMappings,
 } from "./reconcile.js";
-
-interface CashFlowPeriod {
-  month: string;
-  periodStart: string;
-  periodEnd: string;
-}
 
 interface PeriodPayments extends CashFlowPeriod {
   payments: PaseliTransaction[];
@@ -44,50 +37,10 @@ export function getPaseliHistoryRange(anchor = new Date()): { from: string; mont
   return { from: `${oldestMonth}-01`, months };
 }
 
-async function readDisplayedCashFlowPeriod(page: Page): Promise<CashFlowPeriod> {
-  const header = page.locator(".fc-header-title h2").first();
-  const csvLink = page.locator("a[href*='/cf/csv']").first();
-  const [headerText, csvHref] = await Promise.all([
-    header
-      .count()
-      .then((count) =>
-        count > 0 ? header.textContent({ timeout: 1000 }).catch(() => null) : null,
-      ),
-    csvLink
-      .count()
-      .then((count) =>
-        count > 0 ? csvLink.getAttribute("href", { timeout: 1000 }).catch(() => null) : null,
-      ),
-  ]);
-  const month = parseCashFlowMonthCsvHref(csvHref) ?? parseCashFlowMonthHeader(headerText);
-  if (!month) throw new Error("Could not determine the displayed cash flow month.");
-  return { month, ...resolveCashFlowPeriod(headerText, month) };
-}
-
-async function previousCashFlowPeriod(
-  page: Page,
-  currentMonth: string,
-): Promise<CashFlowPeriod | null> {
-  const previousButton = page.locator("button.fc-button-prev, span.fc-button-prev").first();
-  await waitForCashFlowFetchApplied(page, async () => {
-    const [response] = await Promise.all([
-      page.waitForResponse(
-        (candidate) => candidate.url().includes("/cf/fetch") && candidate.status() === 200,
-      ),
-      previousButton.click(),
-    ]);
-    const failure = await response.finished();
-    if (failure) throw new Error("Cash flow month request failed.");
-  });
-
-  const nextPeriod = await readDisplayedCashFlowPeriod(page);
-  return nextPeriod.month === currentMonth ? null : nextPeriod;
-}
-
 async function locatePaymentPeriods(
   page: Page,
   payments: readonly PaseliTransaction[],
-  historyRange: { from: string; months: number },
+  historyRange: Pick<ReturnType<typeof getPaseliHistoryRange>, "from">,
 ): Promise<Map<string, PeriodPayments>> {
   await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
   await page.locator("#cf-detail-table").waitFor({ state: "visible", timeout: 10000 });
@@ -96,7 +49,7 @@ async function locatePaymentPeriods(
   const periods = new Map<string, PeriodPayments>();
   const unmatchedDates = new Set(payments.map((payment) => payment.date));
   let period = await readDisplayedCashFlowPeriod(page);
-  for (let index = 0; index < historyRange.months; index++) {
+  while (period.periodEnd >= historyRange.from) {
     const periodPayments = payments.filter(
       (payment) => payment.date >= period.periodStart && payment.date <= period.periodEnd,
     );
@@ -109,10 +62,8 @@ async function locatePaymentPeriods(
       for (const payment of periodPayments) unmatchedDates.delete(payment.date);
     }
 
-    if (unmatchedDates.size === 0) return periods;
-    if (period.periodEnd < historyRange.from) break;
-    if (index === historyRange.months - 1) break;
-    const previous = await previousCashFlowPeriod(page, period.month);
+    if (unmatchedDates.size === 0) break;
+    const previous = await moveCashFlowPeriod(page, "previous");
     if (!previous) break;
     period = previous;
   }
@@ -125,34 +76,11 @@ async function locatePaymentPeriods(
   return periods;
 }
 
-async function openAccountingMonth(
-  page: Page,
-  month: string,
-  monthsToRead: number,
-): Promise<CashFlowPeriod> {
-  await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
-  await page.locator("#cf-detail-table").waitFor({ state: "visible", timeout: 10000 });
-  await ensureCurrentCashFlowView(page);
-
-  let period = await readDisplayedCashFlowPeriod(page);
-  for (let index = 0; period.month !== month && index < monthsToRead; index++) {
-    const previous = await previousCashFlowPeriod(page, period.month);
-    if (!previous) break;
-    period = previous;
-  }
-  if (period.month !== month) {
-    throw new Error(`Could not open Money Forward accounting month ${month}.`);
-  }
-  return period;
-}
-
-async function readAccountingMonth(
-  page: Page,
-  month: string,
-  monthsToRead: number,
-): Promise<PeriodPayments> {
-  const period = await openAccountingMonth(page, month, monthsToRead);
+async function readAccountingMonth(page: Page, period: CashFlowPeriod): Promise<PeriodPayments> {
   const summary = await extractCashFlowFromPage(page, period);
+  if (summary.month !== period.month) {
+    throw new Error("Cash flow month changed while verifying PASELI payment history.");
+  }
   return { ...period, payments: [], items: summary.items };
 }
 
@@ -186,6 +114,7 @@ async function importIntoMoneyForward(
     if (plans.some(({ plan }) => plan.hasExcessMatches)) {
       throw new Error("PASELI payment count verification failed before registration.");
     }
+    plans.sort((left, right) => left.period.periodStart.localeCompare(right.period.periodStart));
 
     const monthsToRefetch = plans
       .filter(({ plan }) => plan.registrations.length > 0)
@@ -200,8 +129,19 @@ async function importIntoMoneyForward(
 
     let hasSubmittedPayment = false;
     for (const { period, plan } of plans) {
+      let activePeriod = await readDisplayedCashFlowPeriod(page);
+      while (activePeriod.month !== period.month) {
+        if (activePeriod.periodStart > period.periodStart) {
+          throw new Error(`Could not open Money Forward accounting month ${period.month}.`);
+        }
+        const nextPeriod = await moveCashFlowPeriod(page, "next");
+        if (!nextPeriod || nextPeriod.periodStart > period.periodStart) {
+          throw new Error(`Could not open Money Forward accounting month ${period.month}.`);
+        }
+        activePeriod = nextPeriod;
+      }
+
       if (plan.registrations.length > 0) {
-        const activePeriod = await openAccountingMonth(page, period.month, historyRange.months);
         if (
           activePeriod.periodStart !== period.periodStart ||
           activePeriod.periodEnd !== period.periodEnd
@@ -218,7 +158,7 @@ async function importIntoMoneyForward(
         }
       }
 
-      const refreshed = await readAccountingMonth(page, period.month, historyRange.months);
+      const refreshed = await readAccountingMonth(page, period);
       const verifiedMappings = verifyPaseliPaymentMappings(
         plan.groups,
         refreshed.items,
@@ -227,8 +167,21 @@ async function importIntoMoneyForward(
       );
       await recordPaseliPaymentMappings(db, verifiedMappings);
     }
-  } finally {
+  } catch (error) {
+    try {
+      await groupScope[Symbol.asyncDispose]();
+    } catch {
+      warn(
+        "Could not restore the original Money Forward group selection after PASELI import failed.",
+      );
+    }
+    throw error;
+  }
+
+  try {
     await groupScope[Symbol.asyncDispose]();
+  } catch {
+    throw new Error("Could not restore the original Money Forward group selection.");
   }
 }
 

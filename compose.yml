@@ -80,6 +80,7 @@ services:
       AUTH_STATE_PATH: /app/crawler-state/auth-state.json
       CLEANUP_GROUPS: ${CLEANUP_GROUPS:-}
       CRAWLER_HOST: 0.0.0.0
+      CRAWLERS_API_URL: ${CRAWLERS_API_URL:-}
       DASHBOARD_URL: ${DASHBOARD_URL:-}
       DEBUG: ${DEBUG:-}
       DEFAULT_GROUP_NAME: ${DEFAULT_GROUP_NAME:-}

@@ -79,10 +79,18 @@ describe("crawlAndReadPaseliTransactions", () => {
 
     await expect(
       crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
-    ).rejects.toThrow(/Re-register the PASELI crawler cookie/);
+    ).rejects.toThrow(
+      /^The PASELI crawl failed\. Re-register the PASELI crawler cookie if the failure was caused by authentication\.$/,
+    );
+  });
+
+  test("rejects an invalid CRAWLERS_API_URL without requesting the API", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+
     await expect(
       crawlAndReadPaseliTransactions("invalid-url", "2025-01-01", { fetcher }),
-    ).rejects.toThrow("CRAWLERS_API_URL is not a valid URL.");
+    ).rejects.toThrow(/^CRAWLERS_API_URL is not a valid URL\.$/);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   test("fails when the crawl stays active for the full timeout", async () => {

@@ -1,3 +1,4 @@
+import type { PaseliPaymentMapping } from "@mf-dashboard/db/repository/paseli-payments";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import type { PaseliTransaction } from "./api.js";
 
@@ -10,11 +11,6 @@ export interface PaseliRegistrationPlan {
   groups: PaseliPaymentGroup[];
   registrations: PaseliTransaction[];
   hasExcessMatches: boolean;
-}
-
-export interface PaseliPaymentMapping {
-  crawlersTransactionId: number;
-  moneyForwardTransactionId: string;
 }
 
 export function normalizePaseliDescription(description: string): string {
