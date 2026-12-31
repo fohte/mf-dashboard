@@ -19,7 +19,9 @@ import {
   runCrawlerStep,
   type CrawlerProgressReporter,
 } from "./crawler-progress.js";
+import { runHooks } from "./hooks/runner.js";
 import { error, info, warn } from "./logger.js";
+import { sendHookFailureNotifications } from "./notification.js";
 import { captureExceptionOnce } from "./observability.js";
 import { createGroupScope, isNoGroup } from "./scrapers/group.js";
 import { notifyWebRefresh } from "./web-refresh.js";
@@ -49,6 +51,20 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
       () => runAuthPhase(activeRuntime.page, activeRuntime.context),
       { failureCode: "auth_failed" },
     );
+
+    const hooksStep = await progress.startStep(CRAWLER_STEPS.hooks);
+    const hookResult = await runHooks(activeRuntime.page);
+    if (hookResult.hookCount === 0) {
+      await progress.skipStep(hooksStep);
+    } else if (hookResult.failures.length > 0) {
+      await progress.warnStep(hooksStep, {
+        code: "unknown_error",
+        message: "Hook の実行に失敗しました。家計簿の取得・保存は続行します",
+      });
+      await sendHookFailureNotifications(hookResult.failures);
+    } else {
+      await progress.completeStep(hooksStep);
+    }
 
     let scrapeResult: Awaited<ReturnType<typeof runScrapePhase>>;
     let originalGroup: Awaited<ReturnType<typeof createGroupScope>>["originalGroup"];

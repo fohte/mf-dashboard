@@ -1,5 +1,6 @@
 import { formatJstDateTimeForDisplay } from "@mf-dashboard/date-utils";
 import { getDashboardUrl } from "./dashboard-url.js";
+import type { HookFailure } from "./hooks/types.js";
 import { log, info, error } from "./logger.js";
 import type { ScrapedData } from "./types.js";
 
@@ -73,6 +74,54 @@ export async function sendDiscordErrorNotification(err: Error): Promise<void> {
 
   await postPayloads(webhookUrl, payloads);
   info("Discord error notification sent successfully!");
+}
+
+export async function sendDiscordHookFailureNotification(
+  failures: readonly HookFailure[],
+): Promise<void> {
+  const webhookUrl = getWebhookUrl();
+  const avatarUrl = getAvatarUrl();
+
+  if (!webhookUrl) {
+    error("DISCORD_WEBHOOK_URL is not set, cannot send Hook failure notification");
+    return;
+  }
+
+  if (!webhookUrl.startsWith(DISCORD_WEBHOOK_PREFIX)) {
+    error(`DISCORD_WEBHOOK_URL is invalid, expected prefix: ${DISCORD_WEBHOOK_PREFIX}`);
+    return;
+  }
+
+  const content = buildHookFailureContent(failures, formatJstDateTimeForDisplay());
+  const payload = { content, ...(avatarUrl ? { avatar_url: avatarUrl } : {}) };
+  if (process.env.DRY_RUN === "true") {
+    log("DRY_RUN mode: skipping Hook failure notification");
+    log("Payload would be:", JSON.stringify(payload, null, 2));
+    return;
+  }
+
+  await postWebhook(webhookUrl, payload);
+}
+
+export function buildHookFailureContent(
+  failures: readonly HookFailure[],
+  timestamp: string,
+): string {
+  const details = failures.map(
+    (failure) => `• ${failure.fileName}: ${failure.errorMessage || "Unknown error"}`,
+  );
+  const message = [
+    "**⚠️ Money Forward Hook 実行エラー**",
+    "Hook の一部が失敗しました。家計簿の取得・保存は続行しています。",
+    "",
+    ...details,
+    "",
+    `発生日時: ${timestamp}`,
+  ].join("\n");
+
+  return message.length <= DISCORD_MAX_CONTENT_LENGTH
+    ? message
+    : `${message.slice(0, DISCORD_MAX_CONTENT_LENGTH - 1)}…`;
 }
 
 function buildPayloads(content: string, avatarUrl: string | undefined): DiscordWebhookPayload[] {

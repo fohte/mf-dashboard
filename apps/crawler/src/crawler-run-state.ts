@@ -47,6 +47,7 @@ interface CrawlerRunRefreshMetadata {
 
 export type CrawlerRunStepDetails =
   | { step: "authentication"; metadata: null }
+  | { step: "hooks"; metadata: null }
   | { step: "group_list"; metadata: null }
   | { step: "moneyforward_refresh"; metadata: CrawlerRunRefreshMetadata }
   | { step: "registered_accounts"; metadata: null }
@@ -169,6 +170,7 @@ function isCrawlerRunStepDetails(value: Record<string, unknown>): boolean {
 
   switch (value.step) {
     case "authentication":
+    case "hooks":
     case "group_list":
     case "registered_accounts":
     case "portfolio":

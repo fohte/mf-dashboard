@@ -1,10 +1,19 @@
 import type { Group } from "@mf-dashboard/db/types";
 import { formatUpdatedAt } from "./data-builder.js";
-import { sendDiscordNotification, sendDiscordErrorNotification } from "./discord.js";
+import {
+  sendDiscordNotification,
+  sendDiscordErrorNotification,
+  sendDiscordHookFailureNotification,
+} from "./discord.js";
+import type { HookFailure } from "./hooks/types.js";
 import { error, warn } from "./logger.js";
 import { captureExceptionOnce } from "./observability.js";
 import type { GroupData } from "./scraper.js";
-import { sendSlackNotification, sendErrorNotification } from "./slack.js";
+import {
+  sendSlackNotification,
+  sendErrorNotification,
+  sendHookFailureNotification as sendSlackHookFailureNotification,
+} from "./slack.js";
 import type { ScrapedData } from "./types.js";
 
 export function selectNotificationGroup(
@@ -65,6 +74,18 @@ export async function sendFailureNotifications(err: Error) {
   ]);
 
   logNotificationFailures(results, "Failed to send error notification:");
+  for (const result of results) {
+    if (result.status === "rejected") captureExceptionOnce(result.reason);
+  }
+}
+
+export async function sendHookFailureNotifications(failures: readonly HookFailure[]) {
+  const results = await Promise.allSettled([
+    sendSlackHookFailureNotification(failures),
+    sendDiscordHookFailureNotification(failures),
+  ]);
+
+  logNotificationFailures(results, "Failed to send Hook failure notification:");
   for (const result of results) {
     if (result.status === "rejected") captureExceptionOnce(result.reason);
   }

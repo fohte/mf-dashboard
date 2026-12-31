@@ -87,6 +87,7 @@ function readReason(value: unknown): CrawlerRunReason | null {
 function readStepDetails(value: Record<string, unknown>): CrawlerRunStepDetails | null {
   switch (value.step) {
     case "authentication":
+    case "hooks":
     case "group_list":
     case "registered_accounts":
     case "portfolio":

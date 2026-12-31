@@ -368,7 +368,7 @@ describe("ActionIcons", () => {
         source: "scheduled",
         startedAt,
         finishedAt: null,
-        progress: { completed: 2, total: 5 },
+        progress: { completed: 2, total: 6 },
         current: {
           timelineItemId: "refresh",
           label: "金融機関データを一括更新",
@@ -389,6 +389,16 @@ describe("ActionIcons", () => {
             status: "done",
             startedAt,
             finishedAt: "2026-01-01T00:00:10.000Z",
+            reason: null,
+          },
+          {
+            id: "hooks",
+            label: "Hook を実行",
+            step: "hooks",
+            metadata: null,
+            status: "skipped",
+            startedAt: null,
+            finishedAt: "2026-01-01T00:00:08.000Z",
             reason: null,
           },
           {
@@ -446,6 +456,8 @@ describe("ActionIcons", () => {
     expect(accountsStep?.textContent).not.toContain("実行中");
     expect(screen.getByText("残り 1件: 金融機関 A")).toBeTruthy();
     const authenticationStep = screen.getByText("認証").closest("li");
+    const hooksStep = screen.getByText("Hook を実行").closest("li");
+    expect(hooksStep?.textContent).toContain("スキップ");
     expect(accountsStep).not.toBeNull();
     expect(authenticationStep).not.toBeNull();
     expect(

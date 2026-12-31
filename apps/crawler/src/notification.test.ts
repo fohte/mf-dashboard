@@ -1,22 +1,33 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { sendDiscordErrorNotification, sendDiscordNotification } from "./discord.js";
+import {
+  sendDiscordErrorNotification,
+  sendDiscordHookFailureNotification,
+  sendDiscordNotification,
+} from "./discord.js";
 import {
   buildNotificationPayload,
   selectNotificationGroup,
   sendFailureNotifications,
+  sendHookFailureNotifications,
   sendSuccessNotifications,
 } from "./notification.js";
 import { captureExceptionOnce } from "./observability.js";
 import type { GroupData } from "./scraper.js";
-import { sendErrorNotification, sendSlackNotification } from "./slack.js";
+import {
+  sendErrorNotification,
+  sendHookFailureNotification,
+  sendSlackNotification,
+} from "./slack.js";
 
 vi.mock("./discord.js", () => ({
   sendDiscordNotification: vi.fn<() => Promise<void>>(),
   sendDiscordErrorNotification: vi.fn<() => Promise<void>>(),
+  sendDiscordHookFailureNotification: vi.fn<() => Promise<void>>(),
 }));
 vi.mock("./slack.js", () => ({
   sendSlackNotification: vi.fn<() => Promise<void>>(),
   sendErrorNotification: vi.fn<() => Promise<void>>(),
+  sendHookFailureNotification: vi.fn<() => Promise<void>>(),
 }));
 vi.mock("./observability.js", () => ({
   captureExceptionOnce: vi.fn<() => void>(),
@@ -27,6 +38,8 @@ beforeEach(() => {
   vi.mocked(sendErrorNotification).mockResolvedValue(undefined);
   vi.mocked(sendSlackNotification).mockResolvedValue(undefined);
   vi.mocked(sendDiscordErrorNotification).mockResolvedValue(undefined);
+  vi.mocked(sendDiscordHookFailureNotification).mockResolvedValue(undefined);
+  vi.mocked(sendHookFailureNotification).mockResolvedValue(undefined);
   vi.mocked(sendDiscordNotification).mockResolvedValue(undefined);
 });
 
@@ -145,6 +158,38 @@ describe("sendFailureNotifications", () => {
     vi.mocked(sendDiscordErrorNotification).mockRejectedValueOnce(discordFailure);
 
     await sendFailureNotifications(new Error("crawler failed"));
+
+    expect(captureExceptionOnce).toHaveBeenNthCalledWith(1, slackFailure);
+    expect(captureExceptionOnce).toHaveBeenNthCalledWith(2, discordFailure);
+  });
+});
+
+describe("sendHookFailureNotifications", () => {
+  test("sends all hook failures through one notification per channel", async () => {
+    const failures = [
+      { fileName: "first-hook.ts", errorMessage: "first synthetic error" },
+      { fileName: "second-hook.ts", errorMessage: "second synthetic error" },
+    ];
+
+    await sendHookFailureNotifications(failures);
+
+    expect(sendHookFailureNotification).toHaveBeenCalledOnce();
+    expect(sendHookFailureNotification).toHaveBeenCalledWith(failures);
+    expect(sendDiscordHookFailureNotification).toHaveBeenCalledOnce();
+    expect(sendDiscordHookFailureNotification).toHaveBeenCalledWith(failures);
+  });
+
+  test("captures channel delivery failures without rejecting", async () => {
+    const slackFailure = new Error("Slack delivery failed");
+    const discordFailure = new Error("Discord delivery failed");
+    vi.mocked(sendHookFailureNotification).mockRejectedValueOnce(slackFailure);
+    vi.mocked(sendDiscordHookFailureNotification).mockRejectedValueOnce(discordFailure);
+
+    await expect(
+      sendHookFailureNotifications([
+        { fileName: "sample-hook.ts", errorMessage: "synthetic error" },
+      ]),
+    ).resolves.toBeUndefined();
 
     expect(captureExceptionOnce).toHaveBeenNthCalledWith(1, slackFailure);
     expect(captureExceptionOnce).toHaveBeenNthCalledWith(2, discordFailure);

@@ -1,0 +1,71 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { Page } from "playwright";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { runHooks } from "./runner.js";
+
+const mocks = vi.hoisted(() => ({ captureExceptionOnce: vi.fn() }));
+
+vi.mock("../logger.js", () => ({ log: vi.fn(), info: vi.fn(), error: vi.fn() }));
+vi.mock("../observability.js", () => ({ captureExceptionOnce: mocks.captureExceptionOnce }));
+
+let hooksDir: string;
+
+beforeEach(async () => {
+  hooksDir = await mkdtemp(path.join(os.tmpdir(), "crawler-hooks-"));
+  mocks.captureExceptionOnce.mockReset();
+});
+
+afterEach(async () => {
+  await rm(hooksDir, { recursive: true, force: true });
+});
+
+describe("runHooks", () => {
+  test("returns an empty result when no hook files exist", async () => {
+    await expect(runHooks({} as Page, hooksDir)).resolves.toEqual({ hookCount: 0, failures: [] });
+  });
+
+  test("continues in filename order and captures each failed hook", async () => {
+    await writeFile(
+      path.join(hooksDir, "01-first.js"),
+      'export default async (page) => { page.calls.push("first"); };',
+    );
+    await writeFile(
+      path.join(hooksDir, "02-failure.js"),
+      'export default async () => { throw new Error("synthetic failure"); };',
+    );
+    await writeFile(
+      path.join(hooksDir, "03-middle.js"),
+      'export default async (page) => { page.calls.push("middle"); };',
+    );
+    await writeFile(
+      path.join(hooksDir, "04-failure.js"),
+      'export default async () => { throw new Error("another synthetic failure"); };',
+    );
+    await writeFile(
+      path.join(hooksDir, "05-last.js"),
+      'export default async (page) => { page.calls.push("last"); };',
+    );
+    await writeFile(path.join(hooksDir, ".ignored.js"), "export default async () => {}; ");
+    const page = { calls: [] as string[] } as unknown as Page;
+
+    const result = await runHooks(page, hooksDir);
+
+    expect(result).toEqual({
+      hookCount: 5,
+      failures: [
+        { fileName: "02-failure.js", errorMessage: "synthetic failure" },
+        { fileName: "04-failure.js", errorMessage: "another synthetic failure" },
+      ],
+    });
+    expect((page as unknown as { calls: string[] }).calls).toEqual(["first", "middle", "last"]);
+    expect(mocks.captureExceptionOnce).toHaveBeenCalledTimes(2);
+    expect(mocks.captureExceptionOnce).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Hook 02-failure.js failed: synthetic failure" }),
+    );
+    expect(mocks.captureExceptionOnce).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Hook 04-failure.js failed: another synthetic failure" }),
+    );
+  });
+});

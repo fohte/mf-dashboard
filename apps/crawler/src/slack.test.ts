@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { buildSummaryBlocks } from "./slack.js";
+import { buildHookFailureBlocks, buildSummaryBlocks } from "./slack.js";
 import type { ScrapedData } from "./types.js";
 
 function buildData(accountIssues: ScrapedData["accountIssues"]): ScrapedData {
@@ -43,5 +43,36 @@ describe("buildSummaryBlocks", () => {
     );
 
     expect(text).toBe("• Account A (エラー: 接続失敗)");
+  });
+});
+
+describe("buildHookFailureBlocks", () => {
+  test("groups Hook names and errors in a message that says collection continues", () => {
+    const blocks = buildHookFailureBlocks(
+      [
+        { fileName: "first-hook.ts", errorMessage: "first synthetic error" },
+        { fileName: "second-hook.ts", errorMessage: "second synthetic error" },
+      ],
+      "2026-07-17 08:00",
+    );
+    const sections = blocks
+      .filter((block) => block.type === "section")
+      .map((block) => (block.type === "section" ? block.text : undefined));
+
+    expect(sections).toContainEqual(
+      expect.objectContaining({
+        type: "plain_text",
+        text: "Hook の一部が失敗しました。家計簿の取得・保存は続行しています。",
+      }),
+    );
+    expect(sections).toContainEqual(
+      expect.objectContaining({ type: "plain_text", text: "first-hook.ts: first synthetic error" }),
+    );
+    expect(sections).toContainEqual(
+      expect.objectContaining({
+        type: "plain_text",
+        text: "second-hook.ts: second synthetic error",
+      }),
+    );
   });
 });
