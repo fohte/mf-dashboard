@@ -2,6 +2,8 @@ import { formatJstDateTimeForDisplay } from "@mf-dashboard/date-utils";
 import type { KnownBlock } from "@slack/web-api";
 import { WebClient } from "@slack/web-api";
 import { getDashboardUrl } from "./dashboard-url.js";
+import { getHookErrorFirstLine } from "./hooks/error-message.js";
+import type { HookFailure } from "./hooks/types.js";
 import { log, info, error } from "./logger.js";
 import type { ScrapedData } from "./types.js";
 
@@ -66,6 +68,69 @@ export async function sendErrorNotification(err: Error): Promise<void> {
     text: `⚠️ Money Forward 更新エラー: ${err.message}`,
     blocks: buildErrorBlocks(err.message, timestamp),
   });
+}
+
+export async function sendHookFailureNotification(failures: readonly HookFailure[]): Promise<void> {
+  const token = process.env.SLACK_BOT_TOKEN;
+  const channelId = getChannelId();
+
+  if (!token || !channelId) {
+    error("SLACK_BOT_TOKEN or SLACK_CHANNEL_ID is not set, cannot send Hook failure notification");
+    return;
+  }
+
+  if (process.env.DRY_RUN === "true") {
+    log("DRY_RUN mode: skipping Hook failure notification");
+    return;
+  }
+
+  const slack = new WebClient(token, {
+    timeout: 5_000,
+    retryConfig: { retries: 0 },
+    rejectRateLimitedCalls: true,
+  });
+
+  await slack.chat.postMessage({
+    channel: channelId,
+    text: `⚠️ Money Forward Hook の実行に失敗しました (${failures.length} 件)`,
+    blocks: buildHookFailureBlocks(failures, formatJstDateTimeForDisplay()),
+  });
+}
+
+export function buildHookFailureBlocks(
+  failures: readonly HookFailure[],
+  timestamp: string,
+): KnownBlock[] {
+  const blocks: KnownBlock[] = [
+    {
+      type: "header",
+      text: { type: "plain_text", text: "⚠️ Money Forward Hook 実行エラー", emoji: true },
+    },
+    {
+      type: "section",
+      text: {
+        type: "plain_text",
+        text: "Hook の実行に失敗しました。家計簿の取得・保存は続行します。",
+      },
+    },
+  ];
+
+  for (const failure of failures) {
+    const message = getHookErrorFirstLine(failure.errorMessage);
+    blocks.push({
+      type: "section",
+      text: {
+        type: "plain_text",
+        text: `${failure.fileName}: ${message}`.slice(0, 3000),
+      },
+    });
+  }
+
+  blocks.push({
+    type: "context",
+    elements: [{ type: "mrkdwn", text: `発生日時: ${timestamp}` }],
+  });
+  return blocks;
 }
 
 export function buildSummaryBlocks(data: ScrapedData): KnownBlock[] {

@@ -15,6 +15,8 @@ import {
   runSetupPhase,
 } from "./crawler-phases.js";
 import { CRAWLER_STEPS, createCrawlerProgressReporter } from "./crawler-progress.js";
+import { runHooks } from "./hooks/runner.js";
+import { sendHookFailureNotifications } from "./notification.js";
 import { captureExceptionOnce } from "./observability.js";
 import { runCrawler } from "./run.js";
 import { createGroupScope } from "./scrapers/group.js";
@@ -42,6 +44,8 @@ vi.mock("./scrapers/group.js", () => ({
   isNoGroup: (groupId: string) => groupId === "0",
 }));
 vi.mock("./web-refresh.js", () => ({ notifyWebRefresh: vi.fn<() => void>() }));
+vi.mock("./hooks/runner.js", () => ({ runHooks: vi.fn<() => void>() }));
+vi.mock("./notification.js", () => ({ sendHookFailureNotifications: vi.fn<() => void>() }));
 
 let tempDir: string;
 
@@ -71,6 +75,8 @@ beforeEach(async () => {
     [Symbol.asyncDispose]: vi.fn<() => Promise<void>>(),
   });
   vi.mocked(runNotificationPhase).mockResolvedValue(null);
+  vi.mocked(runHooks).mockResolvedValue({ hookCount: 1, failures: [] });
+  vi.mocked(sendHookFailureNotifications).mockResolvedValue(undefined);
   vi.mocked(notifyWebRefresh).mockResolvedValue(undefined);
   vi.mocked(runSavePhase).mockResolvedValue([]);
   vi.mocked(runInstitutionCategoryPhase).mockResolvedValue(new Map([["account-a", "銀行"]]));
@@ -169,6 +175,7 @@ describe("runCrawler progress", () => {
     expect(progress.getState().runStatus).toBe("success");
     expect(progress.getState().timeline.map(({ step, status }) => ({ step, status }))).toEqual([
       { step: "authentication", status: "done" },
+      { step: "hooks", status: "done" },
       { step: "group_list", status: "done" },
       { step: "moneyforward_refresh", status: "done" },
       { step: "registered_accounts", status: "done" },
@@ -183,6 +190,7 @@ describe("runCrawler progress", () => {
       { step: "web_cache_refresh", status: "done" },
     ]);
     expect(runAuthPhase).toHaveBeenCalledOnce();
+    expect(runHooks).toHaveBeenCalledOnce();
     expect(runSavePhase).toHaveBeenCalledOnce();
     expect(runInstitutionCategoryPhase).toHaveBeenCalledOnce();
     expect(runCashFlowHistoryPhase).toHaveBeenCalledOnce();
@@ -196,6 +204,44 @@ describe("runCrawler progress", () => {
       ["group-a"],
     );
     expect(runAnalyticsPhase).toHaveBeenCalledOnce();
+  });
+
+  test("Hook がない場合は skipped として記録して更新を続ける", async () => {
+    vi.mocked(runHooks).mockResolvedValueOnce({ hookCount: 0, failures: [] });
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+
+    await runCrawler(progress);
+
+    expect(progress.getState().timeline).toContainEqual(
+      expect.objectContaining({ step: "hooks", status: "skipped" }),
+    );
+    expect(runScrapePhase).toHaveBeenCalledOnce();
+    expect(runSavePhase).toHaveBeenCalledOnce();
+  });
+
+  test("Hook failure を warning に記録して通知後も更新を続ける", async () => {
+    const hookFailures = [{ fileName: "sample-hook.ts", errorMessage: "synthetic failure" }];
+    vi.mocked(runHooks).mockResolvedValueOnce({ hookCount: 2, failures: hookFailures });
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+
+    await runCrawler(progress);
+
+    expect(progress.getState().timeline).toContainEqual(
+      expect.objectContaining({ step: "hooks", status: "warning" }),
+    );
+    expect(sendHookFailureNotifications).toHaveBeenCalledWith(hookFailures);
+    expect(runScrapePhase).toHaveBeenCalledOnce();
+    expect(runSavePhase).toHaveBeenCalledOnce();
+    expect(runNotificationPhase).toHaveBeenCalledOnce();
+    expect(notifyWebRefresh).toHaveBeenCalledOnce();
   });
 
   test("グループ復元を完了してから成功通知を送る", async () => {

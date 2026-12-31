@@ -1,5 +1,7 @@
 import { formatJstDateTimeForDisplay } from "@mf-dashboard/date-utils";
 import { getDashboardUrl } from "./dashboard-url.js";
+import { getHookErrorFirstLine } from "./hooks/error-message.js";
+import type { HookFailure } from "./hooks/types.js";
 import { log, info, error } from "./logger.js";
 import type { ScrapedData } from "./types.js";
 
@@ -75,6 +77,59 @@ export async function sendDiscordErrorNotification(err: Error): Promise<void> {
   info("Discord error notification sent successfully!");
 }
 
+export async function sendDiscordHookFailureNotification(
+  failures: readonly HookFailure[],
+): Promise<void> {
+  const webhookUrl = getWebhookUrl();
+  const avatarUrl = getAvatarUrl();
+
+  if (!webhookUrl) {
+    error("DISCORD_WEBHOOK_URL is not set, cannot send Hook failure notification");
+    return;
+  }
+
+  if (!webhookUrl.startsWith(DISCORD_WEBHOOK_PREFIX)) {
+    error(`DISCORD_WEBHOOK_URL is invalid, expected prefix: ${DISCORD_WEBHOOK_PREFIX}`);
+    return;
+  }
+
+  const content = buildHookFailureContent(failures, formatJstDateTimeForDisplay());
+  const payload = { content, ...(avatarUrl ? { avatar_url: avatarUrl } : {}) };
+  if (process.env.DRY_RUN === "true") {
+    log("DRY_RUN mode: skipping Hook failure notification");
+    log("Payload would be:", JSON.stringify(payload, null, 2));
+    return;
+  }
+
+  await postWebhook(webhookUrl, payload, 5_000);
+}
+
+export function buildHookFailureContent(
+  failures: readonly HookFailure[],
+  timestamp: string,
+): string {
+  const title = "**⚠️ Money Forward Hook 実行エラー**";
+  const continuation = "Hook の実行に失敗しました。家計簿の取得・保存は続行します。";
+  const footer = `発生日時: ${timestamp}`;
+  const labels = failures.map((failure) => `• ${failure.fileName}: `);
+  const fixedLength = [title, continuation, "", ...labels, "", footer].join("\n").length;
+  const errorLength = failures.length
+    ? Math.max(0, Math.floor((DISCORD_MAX_CONTENT_LENGTH - fixedLength) / failures.length))
+    : 0;
+  const details = failures.map((failure, index) => {
+    const message = getHookErrorFirstLine(failure.errorMessage);
+    return `${labels[index]}${truncateMessage(message, errorLength)}`;
+  });
+
+  return [title, continuation, "", ...details, "", footer].join("\n");
+}
+
+function truncateMessage(message: string, maxLength: number): string {
+  if (message.length <= maxLength) return message;
+  if (maxLength <= 1) return "…".slice(0, maxLength);
+  return `${message.slice(0, maxLength - 1)}…`;
+}
+
 function buildPayloads(content: string, avatarUrl: string | undefined): DiscordWebhookPayload[] {
   const chunks = splitContentByLine(content, DISCORD_MAX_CONTENT_LENGTH);
 
@@ -90,20 +145,31 @@ async function postPayloads(webhookUrl: string, payloads: DiscordWebhookPayload[
   }
 }
 
-async function postWebhook(webhookUrl: string, payload: DiscordWebhookPayload): Promise<void> {
-  const response = await fetch(webhookUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+async function postWebhook(
+  webhookUrl: string,
+  payload: DiscordWebhookPayload,
+  timeoutMs?: number,
+): Promise<void> {
+  const controller = timeoutMs === undefined ? undefined : new AbortController();
+  const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+  try {
+    const response = await fetch(webhookUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
 
-  if (!response.ok) {
-    const bodyText = await response.text().catch(() => "<no body>");
-    throw new Error(
-      `Discord Webhook request failed with status ${response.status} ${response.statusText}: ${bodyText}`,
-    );
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => "<no body>");
+      throw new Error(
+        `Discord Webhook request failed with status ${response.status} ${response.statusText}: ${bodyText}`,
+      );
+    }
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 

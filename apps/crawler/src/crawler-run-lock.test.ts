@@ -210,7 +210,7 @@ describe("crawler run lock", () => {
         finishedAt: null,
         runStatus: "running",
         current: null,
-        progress: { completed: 0, total: 13 },
+        progress: { completed: 0, total: 14 },
         reason: null,
         timeline: [],
       },

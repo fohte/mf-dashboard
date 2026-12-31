@@ -20,6 +20,7 @@ export interface CrawlerCurrentStep {
 
 export const CRAWLER_STEPS = {
   authentication: { code: "authentication", label: "MoneyForward に認証" },
+  hooks: { code: "hooks", label: "Hook を実行" },
   groupList: { code: "group_list", label: "グループ一覧を取得" },
   refresh: { code: "moneyforward_refresh", label: "金融機関データを一括更新" },
   registeredAccounts: { code: "registered_accounts", label: "登録口座を取得" },

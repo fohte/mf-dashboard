@@ -121,11 +121,11 @@ describe("crawler progress", () => {
       await runWithCrawlerRunLock(
         "test",
         async (progress) => {
-          expect(progress.getState().progress).toEqual({ completed: 0, total: 13 });
+          expect(progress.getState().progress).toEqual({ completed: 0, total: 14 });
           await runCrawlerStep(progress, CRAWLER_STEPS.analytics, async () => {
-            expect(progress.getState().progress).toEqual({ completed: 0, total: 13 });
+            expect(progress.getState().progress).toEqual({ completed: 0, total: 14 });
           });
-          expect(progress.getState().progress).toEqual({ completed: 1, total: 13 });
+          expect(progress.getState().progress).toEqual({ completed: 1, total: 14 });
         },
         { lockPath },
       );

@@ -32,7 +32,6 @@ import {
   getHistoryMonth,
   getHistoryMonthFromAnchor,
 } from "./history-months.js";
-import { runHooks } from "./hooks/runner.js";
 import { debug, error, info, log, phase, warn } from "./logger.js";
 import { sendFailureNotifications, sendSuccessNotifications } from "./notification.js";
 import { captureExceptionOnce } from "./observability.js";
@@ -173,9 +172,6 @@ export async function runAuthPhase(page: Page, context: BrowserContext): Promise
   phase("Auth");
   info("Authenticating");
   await loginWithAuthState(page, context);
-
-  info("Running hooks");
-  await runHooks(page);
 }
 
 export async function runScrapePhase(
