@@ -8,6 +8,16 @@ import type { Hook, HookFailure, HookRunResult } from "./types.js";
 
 const HOOKS_DIR = join(import.meta.dirname, "../../hooks");
 
+function createSafeHookCause(error: unknown, message: string): Error {
+  const cause = new Error(message);
+  if (!(error instanceof Error)) return cause;
+
+  cause.name = getHookErrorFirstLine(error.name);
+  const frames = error.stack?.split(/\r\n|\n|\r/).filter((line) => /^\s+at\s/.test(line)) ?? [];
+  cause.stack = `${cause.name}: ${message}${frames.length ? `\n${frames.join("\n")}` : ""}`;
+  return cause;
+}
+
 export async function runHooks(page: Page, hooksDir = HOOKS_DIR): Promise<HookRunResult> {
   const files = await readdir(hooksDir).catch(() => []);
 
@@ -31,7 +41,7 @@ export async function runHooks(page: Page, hooksDir = HOOKS_DIR): Promise<HookRu
       const rawErrorMessage = err instanceof Error ? err.message : String(err);
       const errorMessage = getHookErrorFirstLine(rawErrorMessage);
       const reportedError = new Error(`Hook ${file} failed: ${errorMessage}`, {
-        cause: new Error(errorMessage),
+        cause: createSafeHookCause(err, errorMessage),
       });
       try {
         captureExceptionOnce(reportedError);

@@ -41,7 +41,7 @@ describe("runHooks", () => {
     );
     await writeFile(
       path.join(hooksDir, "02-failure.js"),
-      'export default async () => { throw new Error("synthetic failure\\nsynthetic second line"); };',
+      'export default async () => { throw new TypeError("synthetic failure\\nsynthetic second line"); };',
     );
     await writeFile(
       path.join(hooksDir, "03-middle.js"),
@@ -80,6 +80,8 @@ describe("runHooks", () => {
     );
     const reportedError = mocks.captureExceptionOnce.mock.calls[0]?.[0] as Error;
     const reportedCause = reportedError.cause as Error;
+    expect(reportedCause.name).toBe("TypeError");
+    expect(reportedCause.stack).toContain("at ");
     expect(reportedError.stack).not.toContain("synthetic second line");
     expect(reportedCause.stack).not.toContain("synthetic second line");
     expect(mocks.error).toHaveBeenCalledWith("Hook failed: 02-failure.js: synthetic failure");
