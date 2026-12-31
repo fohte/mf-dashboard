@@ -432,6 +432,44 @@ function countUnrecognizedRows(period: PaseliChargePeriod): number {
   }).length;
 }
 
+async function updatePaseliChargeCandidate(
+  page: Page,
+  period: PaseliChargePeriod,
+  candidate: PaseliChargeCandidateRow,
+  currentTargetHash: string | null,
+  waitBeforeChange: boolean,
+): Promise<{ changed: boolean; targetHash: string | null }> {
+  const action = getPaseliChargeAction(await readPaseliChargeRowState(page, candidate.mfId));
+  if (action !== "switch-and-set-target" && action !== "set-target") {
+    return { changed: false, targetHash: currentTargetHash };
+  }
+  if (waitBeforeChange) await delayBetweenPayments();
+
+  if (action === "switch-and-set-target") {
+    await switchPaseliChargeToTransfer(page, candidate.mfId);
+    await reloadAccountingMonthView(page, period);
+    const updatedState = await readPaseliChargeRowState(page, candidate.mfId);
+    if (!updatedState.found || !updatedState.isTransfer || updatedState.hasTransferTarget) {
+      throw new Error("Money Forward did not switch a PASELI charge to an unresolved transfer.");
+    }
+  }
+
+  await openPaseliTransferEditor(page, candidate.mfId);
+  const targetHash = currentTargetHash ?? (await getPaseliTransferAccountHash(page));
+  await submitPaseliTransferTarget(page, targetHash);
+  await reloadAccountingMonthView(page, period);
+  const verifiedState = await readPaseliChargeRowState(page, candidate.mfId);
+  if (
+    !verifiedState.found ||
+    !verifiedState.isTransfer ||
+    !verifiedState.hasTransferTarget ||
+    !(await isPaseliTransferTarget(page, candidate.mfId))
+  ) {
+    throw new Error("Money Forward did not save the PASELI transfer destination.");
+  }
+  return { changed: true, targetHash };
+}
+
 async function importPaseliCharges(
   page: Page,
   transactions: readonly PaseliTransaction[],
@@ -467,7 +505,9 @@ async function importPaseliCharges(
         (candidate) => getCandidateAction(period, candidate) === "switch-and-set-target",
       ),
     );
-    if (hasSwitchableCandidate) await getPaseliAccountHash(page);
+    if (hasSwitchableCandidate) {
+      await getPaseliAccountHash(page, { requireUniqueTransferDestination: true });
+    }
 
     const preflightTarget = chronologicalPeriods
       .flatMap((period) => period.candidates.map((candidate) => ({ period, candidate })))
@@ -490,36 +530,16 @@ async function importPaseliCharges(
     for (const period of actionablePeriods) {
       await moveToAccountingPeriod(page, period);
       for (const candidate of period.candidates) {
-        const state = await readPaseliChargeRowState(page, candidate.mfId);
-        const action = getPaseliChargeAction(state);
-        if (action !== "switch-and-set-target" && action !== "set-target") continue;
-        if (changedCandidates > 0) await delayBetweenPayments();
-
-        if (action === "switch-and-set-target") {
-          await switchPaseliChargeToTransfer(page, candidate.mfId);
-          await reloadAccountingMonthView(page, period);
-          const updatedState = await readPaseliChargeRowState(page, candidate.mfId);
-          if (!updatedState.found || !updatedState.isTransfer || updatedState.hasTransferTarget) {
-            throw new Error(
-              "Money Forward did not switch a PASELI charge to an unresolved transfer.",
-            );
-          }
-        }
-
-        await openPaseliTransferEditor(page, candidate.mfId);
-        paseliTargetAccountHash ??= await getPaseliTransferAccountHash(page);
-        await submitPaseliTransferTarget(page, paseliTargetAccountHash);
+        const result = await updatePaseliChargeCandidate(
+          page,
+          period,
+          candidate,
+          paseliTargetAccountHash,
+          changedCandidates > 0,
+        );
+        if (!result.changed) continue;
         changedCandidates += 1;
-        await reloadAccountingMonthView(page, period);
-        const verifiedState = await readPaseliChargeRowState(page, candidate.mfId);
-        if (
-          !verifiedState.found ||
-          !verifiedState.isTransfer ||
-          !verifiedState.hasTransferTarget ||
-          !(await isPaseliTransferTarget(page, candidate.mfId))
-        ) {
-          throw new Error("Money Forward did not save the PASELI transfer destination.");
-        }
+        paseliTargetAccountHash = result.targetHash;
       }
     }
     info(`Processed ${changedCandidates} PASELI charge transfer(s).`);

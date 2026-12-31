@@ -26,7 +26,12 @@ export function selectPaseliChargeCandidates(
       return false;
     }
 
-    if (row.type === "transfer") return row.transferTargetAccountId === null;
+    if (row.type === "transfer") {
+      return (
+        row.transferTargetAccountId === null ||
+        (row.accountId === null && row.transferTargetAccountId !== null)
+      );
+    }
     return (
       row.type === "expense" &&
       !row.isTransfer &&

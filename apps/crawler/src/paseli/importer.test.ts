@@ -129,13 +129,14 @@ function chargeCandidate(
 const unresolvedChargeState = {
   found: true,
   isManual: false,
-  isExcluded: false,
+  isExcluded: true,
   isTransfer: true,
   hasTransferTarget: false,
   canSwitchToTransfer: false,
 };
 const switchableChargeState = {
   ...unresolvedChargeState,
+  isExcluded: false,
   isTransfer: false,
   canSwitchToTransfer: true,
 };
@@ -402,7 +403,7 @@ describe("runPaseliPaymentImport", () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
-  test("checks for one PASELI account before changing an expense row", async () => {
+  test("preflights PASELI source and destination accounts before changing an expense row", async () => {
     const candidate = chargeCandidate({ type: "expense", isTransfer: false });
     mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
       status: "ready",
@@ -411,13 +412,16 @@ describe("runPaseliPaymentImport", () => {
     mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
     mocks.readPaseliChargeRowState.mockResolvedValue(switchableChargeState);
     mocks.getPaseliAccountHash.mockRejectedValue(
-      new Error("Exactly one PASELI account must be available as a spending source."),
+      new Error("Exactly one PASELI transfer destination must be available."),
     );
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      "Exactly one PASELI account must be available as a spending source.",
+      "Exactly one PASELI transfer destination must be available.",
     );
 
+    expect(mocks.getPaseliAccountHash).toHaveBeenCalledWith(page, {
+      requireUniqueTransferDestination: true,
+    });
     expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
     expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
     expect(dispose).toHaveBeenCalledOnce();
@@ -435,6 +439,8 @@ describe("runPaseliPaymentImport", () => {
       date: "2025-01-12",
       type: "transfer",
       isTransfer: true,
+      accountId: null,
+      transferTargetAccountId: 2,
     });
     const manualRow = chargeCandidate({
       mfId: "mf-manual",

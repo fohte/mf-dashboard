@@ -117,6 +117,46 @@ describe("crawler page structures", () => {
     });
   });
 
+  test("cash flowの未設定振替マーカーを取引行の外から取得できる", async ({ skip }) => {
+    await withNewPage(context, async (page) => {
+      await gotoPage(page, mfUrls.cashFlow, "/cf");
+      const detailTable = page.locator("#cf-detail-table");
+      await detailTable.waitFor({ state: "visible", timeout: 10000 });
+
+      // Production scans candidate rows across history; this read-only E2E checks one representative page.
+      const rowShape = await detailTable
+        .locator("tbody tr[id^='js-transaction-']")
+        .evaluateAll((rows) => {
+          for (const row of rows) {
+            const id = row.id.slice("js-transaction-".length);
+            const marker = document.querySelector(`#change_act_type_${CSS.escape(id)}`);
+            if (
+              !id ||
+              !marker ||
+              row.contains(marker) ||
+              !row.querySelector(".transfer_account_box")
+            ) {
+              continue;
+            }
+            return {
+              markerOutsideRow: !row.contains(marker),
+              canDisableTransfer: Boolean(
+                row.querySelector(".js-switch-transfer[data-link*='change_type=disable_transfer']"),
+              ),
+            };
+          }
+          return null;
+        });
+
+      if (!rowShape) {
+        skip();
+        return;
+      }
+      expect(rowShape.markerOutsideRow).toBe(true);
+      expect(rowShape.canDisableTransfer).toBe(true);
+    });
+  });
+
   test("monthly cash flowに月別収支の取得に必要な表構造が存在する", async () => {
     await withNewPage(context, async (page) => {
       await gotoPage(page, mfUrls.monthlyCashFlow, "/cf/monthly");

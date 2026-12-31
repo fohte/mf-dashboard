@@ -24,7 +24,13 @@ describe("selectPaseliChargeCandidates", () => {
         row(),
         row({ mfId: "mf-b", type: "transfer", isTransfer: true }),
         row({ mfId: "mf-c", type: "transfer", isTransfer: true, transferTargetAccountId: 2 }),
-        row({ mfId: "mf-d", type: "expense", isExcludedFromCalculation: true }),
+        row({
+          mfId: "mf-d",
+          type: "transfer",
+          isTransfer: true,
+          accountId: null,
+          transferTargetAccountId: 2,
+        }),
         row({ mfId: "mf-e", accountId: null }),
         row({ mfId: "mf-f", accountName: "PASELI Wallet" }),
         row({ mfId: "mf-g", description: "Other charge" }),
@@ -33,7 +39,7 @@ describe("selectPaseliChargeCandidates", () => {
       "2025-02-01",
     );
 
-    expect(candidates.map(({ mfId }) => mfId)).toEqual(["mf-a", "mf-b"]);
+    expect(candidates.map(({ mfId }) => mfId)).toEqual(["mf-a", "mf-b", "mf-d"]);
   });
 
   test("uses the later of the history range and crawler's oldest date", () => {
