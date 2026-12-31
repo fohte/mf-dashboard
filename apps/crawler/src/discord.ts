@@ -100,28 +100,33 @@ export async function sendDiscordHookFailureNotification(
     return;
   }
 
-  await postWebhook(webhookUrl, payload);
+  await postWebhook(webhookUrl, payload, 5_000);
 }
 
 export function buildHookFailureContent(
   failures: readonly HookFailure[],
   timestamp: string,
 ): string {
-  const details = failures.map(
-    (failure) => `• ${failure.fileName}: ${failure.errorMessage || "Unknown error"}`,
-  );
-  const message = [
-    "**⚠️ Money Forward Hook 実行エラー**",
-    "Hook の一部が失敗しました。家計簿の取得・保存は続行しています。",
-    "",
-    ...details,
-    "",
-    `発生日時: ${timestamp}`,
-  ].join("\n");
+  const title = "**⚠️ Money Forward Hook 実行エラー**";
+  const continuation = "Hook の一部が失敗しました。家計簿の取得・保存は続行しています。";
+  const footer = `発生日時: ${timestamp}`;
+  const labels = failures.map((failure) => `• ${failure.fileName}: `);
+  const fixedLength = [title, continuation, "", ...labels, "", footer].join("\n").length;
+  const errorLength = failures.length
+    ? Math.max(0, Math.floor((DISCORD_MAX_CONTENT_LENGTH - fixedLength) / failures.length))
+    : 0;
+  const details = failures.map((failure, index) => {
+    const message = failure.errorMessage || "Unknown error";
+    return `${labels[index]}${truncateMessage(message, errorLength)}`;
+  });
 
-  return message.length <= DISCORD_MAX_CONTENT_LENGTH
-    ? message
-    : `${message.slice(0, DISCORD_MAX_CONTENT_LENGTH - 1)}…`;
+  return [title, continuation, "", ...details, "", footer].join("\n");
+}
+
+function truncateMessage(message: string, maxLength: number): string {
+  if (message.length <= maxLength) return message;
+  if (maxLength <= 1) return "…".slice(0, maxLength);
+  return `${message.slice(0, maxLength - 1)}…`;
 }
 
 function buildPayloads(content: string, avatarUrl: string | undefined): DiscordWebhookPayload[] {
@@ -139,20 +144,31 @@ async function postPayloads(webhookUrl: string, payloads: DiscordWebhookPayload[
   }
 }
 
-async function postWebhook(webhookUrl: string, payload: DiscordWebhookPayload): Promise<void> {
-  const response = await fetch(webhookUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+async function postWebhook(
+  webhookUrl: string,
+  payload: DiscordWebhookPayload,
+  timeoutMs?: number,
+): Promise<void> {
+  const controller = timeoutMs === undefined ? undefined : new AbortController();
+  const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+  try {
+    const response = await fetch(webhookUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      ...(controller ? { signal: controller.signal } : {}),
+    });
 
-  if (!response.ok) {
-    const bodyText = await response.text().catch(() => "<no body>");
-    throw new Error(
-      `Discord Webhook request failed with status ${response.status} ${response.statusText}: ${bodyText}`,
-    );
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => "<no body>");
+      throw new Error(
+        `Discord Webhook request failed with status ${response.status} ${response.statusText}: ${bodyText}`,
+      );
+    }
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 

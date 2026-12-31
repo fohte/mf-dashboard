@@ -70,10 +70,10 @@ export async function sendErrorNotification(err: Error): Promise<void> {
 }
 
 export async function sendHookFailureNotification(failures: readonly HookFailure[]): Promise<void> {
-  const slack = getClient();
+  const token = process.env.SLACK_BOT_TOKEN;
   const channelId = getChannelId();
 
-  if (!slack || !channelId) {
+  if (!token || !channelId) {
     error("SLACK_BOT_TOKEN or SLACK_CHANNEL_ID is not set, cannot send Hook failure notification");
     return;
   }
@@ -82,6 +82,12 @@ export async function sendHookFailureNotification(failures: readonly HookFailure
     log("DRY_RUN mode: skipping Hook failure notification");
     return;
   }
+
+  const slack = new WebClient(token, {
+    timeout: 5_000,
+    retryConfig: { retries: 0 },
+    rejectRateLimitedCalls: true,
+  });
 
   await slack.chat.postMessage({
     channel: channelId,

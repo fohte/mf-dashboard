@@ -73,10 +73,7 @@ export async function sendFailureNotifications(err: Error) {
     sendDiscordErrorNotification(err),
   ]);
 
-  logNotificationFailures(results, "Failed to send error notification:");
-  for (const result of results) {
-    if (result.status === "rejected") captureExceptionOnce(result.reason);
-  }
+  reportDeliveryFailures(results, "Failed to send error notification:");
 }
 
 export async function sendHookFailureNotifications(failures: readonly HookFailure[]) {
@@ -85,9 +82,19 @@ export async function sendHookFailureNotifications(failures: readonly HookFailur
     sendDiscordHookFailureNotification(failures),
   ]);
 
-  logNotificationFailures(results, "Failed to send Hook failure notification:");
+  reportDeliveryFailures(results, "Failed to send Hook failure notification:");
+}
+
+function reportDeliveryFailures(results: PromiseSettledResult<void>[], message: string) {
+  logNotificationFailures(results, message);
   for (const result of results) {
-    if (result.status === "rejected") captureExceptionOnce(result.reason);
+    if (result.status === "rejected") {
+      try {
+        captureExceptionOnce(result.reason);
+      } catch {
+        error("Failed to report notification delivery failure");
+      }
+    }
   }
 }
 

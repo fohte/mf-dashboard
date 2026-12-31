@@ -18,10 +18,15 @@ describe("buildHookFailureContent", () => {
 
   test("keeps the message within Discord's content limit", () => {
     const content = buildHookFailureContent(
-      [{ fileName: "sample-hook.ts", errorMessage: "synthetic error ".repeat(300) }],
+      [
+        { fileName: "long-hook.ts", errorMessage: "synthetic error ".repeat(300) },
+        { fileName: "second-hook.ts", errorMessage: "second synthetic error" },
+      ],
       "2026-07-17 08:00",
     );
 
     expect(content.length).toBeLessThanOrEqual(2000);
+    expect(content).toContain("second-hook.ts: second synthetic error");
+    expect(content).toContain("発生日時: 2026-07-17 08:00");
   });
 });
