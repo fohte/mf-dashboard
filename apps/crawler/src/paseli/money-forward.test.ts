@@ -23,14 +23,21 @@ interface MockLocator {
   first: () => { waitFor: () => Promise<void> };
   locator: (selector: string) => { click: () => Promise<void> };
   selectOption: () => Promise<void>;
+  waitFor: () => Promise<void>;
 }
 
-function response(url: string, method: string, status = 200): MoneyForwardResponse {
+function response(
+  url: string,
+  method: string,
+  status = 200,
+  finished: () => Promise<Error | null> = async () => null,
+): MoneyForwardResponse {
   return {
     url: () => url,
     request: () => ({ method: () => method }),
     ok: () => status >= 200 && status < 300,
     status: () => status,
+    finished,
   } as MoneyForwardResponse;
 }
 
@@ -107,7 +114,10 @@ describe("submitPaseliTransferTarget", () => {
     const events: string[] = [];
     const responses = [
       response("/cf/fetch_transfer", "GET"),
-      response("/cf/fetch_transfer", "POST"),
+      response("/cf/fetch_transfer", "POST", 200, async () => {
+        events.push("finished:fetch_transfer");
+        return null;
+      }),
       response("/cf/update", "POST"),
     ];
     const waitForResponse = vi.fn<WaitForResponseMock>(
@@ -134,10 +144,16 @@ describe("submitPaseliTransferTarget", () => {
           events.push(`click:${child}`);
         },
       }),
+      waitFor: async () => {
+        events.push(`wait:${selector}`);
+      },
     }));
     const page = {
       waitForResponse,
       locator,
+      waitForTimeout: async (milliseconds: number) => {
+        events.push(`delay:${milliseconds}`);
+      },
     } as unknown as Page;
 
     await submitPaseliTransferTarget(page, "account-a");
@@ -145,9 +161,43 @@ describe("submitPaseliTransferTarget", () => {
     expect(waitForResponse).toHaveBeenCalledTimes(2);
     expect(events).toEqual([
       "select:#user_asset_act_partner_account_id_hash",
-      "wait:#select-sub-account select option",
+      "finished:fetch_transfer",
+      "wait:[name='user_asset_act[partner_sub_account_id_hash]']",
+      "delay:2000",
       "click:#submit-button_type",
     ]);
+  });
+
+  test("does not save when the transfer options response fails to finish", async () => {
+    const optionsResponse = response(
+      "/cf/fetch_transfer",
+      "POST",
+      200,
+      async () => new Error("fixture response failure"),
+    );
+    const waitForResponse = vi.fn<WaitForResponseMock>(async (predicate) => {
+      if (!predicate(optionsResponse)) throw new Error("No matching response.");
+      return optionsResponse;
+    });
+    const save = vi.fn<() => Promise<void>>(async () => undefined);
+    const locator = vi.fn<(selector: string) => MockLocator>((selector) => ({
+      selectOption: async () => undefined,
+      click: selector === "#submit-button_type" ? save : async () => undefined,
+      first: () => ({ waitFor: async () => undefined }),
+      locator: () => {
+        throw new Error("Unexpected nested locator.");
+      },
+      waitFor: async () => undefined,
+    }));
+    const waitForTimeout = vi.fn<(milliseconds: number) => Promise<void>>(async () => undefined);
+    const page = { waitForResponse, locator, waitForTimeout } as unknown as Page;
+
+    await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
+      "Money Forward transfer destination options response did not finish.",
+    );
+
+    expect(save).not.toHaveBeenCalled();
+    expect(waitForTimeout).not.toHaveBeenCalled();
   });
 
   test("does not save when transfer options are rejected", async () => {
@@ -166,8 +216,13 @@ describe("submitPaseliTransferTarget", () => {
       locator: () => {
         throw new Error("Unexpected nested locator.");
       },
+      waitFor: async () => undefined,
     }));
-    const page = { waitForResponse, locator } as unknown as Page;
+    const page = {
+      waitForResponse,
+      locator,
+      waitForTimeout: async () => undefined,
+    } as unknown as Page;
 
     await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
       "Money Forward rejected transfer destination options (HTTP 503).",
@@ -193,8 +248,13 @@ describe("submitPaseliTransferTarget", () => {
       locator: () => {
         throw new Error("Unexpected nested locator.");
       },
+      waitFor: async () => undefined,
     }));
-    const page = { waitForResponse, locator } as unknown as Page;
+    const page = {
+      waitForResponse,
+      locator,
+      waitForTimeout: async () => undefined,
+    } as unknown as Page;
 
     await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
       "Money Forward rejected the transfer destination (HTTP 422).",
@@ -223,6 +283,7 @@ describe("switchPaseliChargeToTransfer", () => {
         selectOption: async () => undefined,
         first: () => ({ waitFor: async () => undefined }),
         click: async () => undefined,
+        waitFor: async () => undefined,
       };
     });
     const page = { waitForResponse, locator } as unknown as Page;

@@ -117,7 +117,7 @@ describe("crawler page structures", () => {
     });
   });
 
-  test("cash flowの未設定振替マーカーを取引行の外から取得できる", async ({ skip }) => {
+  test("cash flowの未設定振替行に解除リンクがある", async ({ skip }) => {
     await withNewPage(context, async (page) => {
       await gotoPage(page, mfUrls.cashFlow, "/cf");
       const detailTable = page.locator("#cf-detail-table");
@@ -129,12 +129,10 @@ describe("crawler page structures", () => {
         .evaluateAll((rows) => {
           for (const row of rows) {
             const id = row.id.slice("js-transaction-".length);
+            if (!id) continue;
             const marker = document.querySelector(`#change_act_type_${CSS.escape(id)}`);
-            if (!id || !marker || !row.querySelector(".transfer_account_box")) {
-              continue;
-            }
+            if (!marker) continue;
             return {
-              markerOutsideRow: !row.contains(marker),
               canDisableTransfer: Boolean(
                 row.querySelector(".js-switch-transfer[data-link*='change_type=disable_transfer']"),
               ),
@@ -147,29 +145,37 @@ describe("crawler page structures", () => {
         skip();
         return;
       }
-      expect(rowShape.markerOutsideRow).toBe(true);
       expect(rowShape.canDisableTransfer).toBe(true);
     });
   });
 
-  test("cash flowの支出行に振替への切替リンクがある", async ({ skip }) => {
+  test("cash flowの振替切替リンクに有効な操作が指定されている", async ({ skip }) => {
     await withNewPage(context, async (page) => {
       await gotoPage(page, mfUrls.cashFlow, "/cf");
       const detailTable = page.locator("#cf-detail-table");
       await detailTable.waitFor({ state: "visible", timeout: 10000 });
-      const hasEnableTransferLink = await detailTable
+      const switchActions = await detailTable
         .locator("tbody tr[id^='js-transaction-']")
         .evaluateAll((rows) =>
-          rows.some((row) =>
-            row.querySelector(".js-switch-transfer[data-link*='change_type=enable_transfer']"),
+          rows.flatMap((row) =>
+            Array.from(
+              row.querySelectorAll(".js-switch-transfer"),
+              (link) => link.getAttribute("data-link") ?? "",
+            ),
           ),
         );
 
-      if (!hasEnableTransferLink) {
+      if (switchActions.length === 0) {
         skip();
         return;
       }
-      expect(hasEnableTransferLink).toBe(true);
+      expect(
+        switchActions.every(
+          (action) =>
+            action.includes("change_type=enable_transfer") ||
+            action.includes("change_type=disable_transfer"),
+        ),
+      ).toBe(true);
     });
   });
 

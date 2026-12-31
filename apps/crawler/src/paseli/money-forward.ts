@@ -63,7 +63,7 @@ async function actAndExpectOk(
   matches: Parameters<Page["waitForResponse"]>[0],
   act: () => Promise<unknown>,
   messages: { failed: string; rejected: string },
-): Promise<void> {
+): Promise<Awaited<ReturnType<Page["waitForResponse"]>>> {
   let response: Awaited<ReturnType<Page["waitForResponse"]>>;
   try {
     [response] = await Promise.all([page.waitForResponse(matches), act()]);
@@ -73,6 +73,7 @@ async function actAndExpectOk(
   if (!response.ok()) {
     throw new Error(`${messages.rejected} (HTTP ${response.status()}).`);
   }
+  return response;
 }
 
 export async function submitPaseliPayment(
@@ -239,7 +240,7 @@ export async function getPaseliTransferAccountHash(page: Page): Promise<string> 
 }
 
 export async function submitPaseliTransferTarget(page: Page, accountHash: string): Promise<void> {
-  await actAndExpectOk(
+  const optionsResponse = await actAndExpectOk(
     page,
     (response) =>
       response.url().includes("/cf/fetch_transfer") && response.request().method() === "POST",
@@ -250,7 +251,17 @@ export async function submitPaseliTransferTarget(page: Page, accountHash: string
     },
   );
   try {
-    await page.locator("#select-sub-account select option").first().waitFor({ state: "attached" });
+    const responseFailure = await optionsResponse.finished();
+    if (responseFailure) throw responseFailure;
+  } catch {
+    throw new Error("Money Forward transfer destination options response did not finish.");
+  }
+  try {
+    await page
+      .locator("[name='user_asset_act[partner_sub_account_id_hash]']")
+      .waitFor({ state: "attached" });
+    // The form has no reliable DOM signal that dependent account options have finished updating.
+    await page.waitForTimeout(2000);
   } catch {
     throw new Error("Money Forward transfer subaccount options did not become available.");
   }

@@ -167,6 +167,8 @@ function setServerItems(month: string, items: CashFlowItem[]) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-31T12:00:00+09:00"));
   vi.clearAllMocks();
   activePeriod = periods[2]!;
   serverItemsByMonth = {};
@@ -263,6 +265,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("getPaseliHistoryRange", () => {
