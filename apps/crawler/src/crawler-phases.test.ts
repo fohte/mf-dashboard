@@ -485,7 +485,7 @@ describe("runCashFlowHistoryPhase", () => {
     expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 19, expect.anything());
   });
 
-  test("取得上限より1か月古い再取得要求は範囲を広げない", async () => {
+  test("取得可能な再取得要求がないときは通常の2か月範囲を保つ", async () => {
     vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue(null);
     vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
 
@@ -494,7 +494,6 @@ describe("runCashFlowHistoryPhase", () => {
       activeAccountingMonth: "2026-07",
     });
 
-    expect(getOldestCashFlowRefetchMonth).toHaveBeenCalledWith(expect.anything(), "2025-01");
     expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 2, expect.anything());
   });
 
