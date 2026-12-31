@@ -446,6 +446,31 @@ describe("runCashFlowHistoryPhase", () => {
     },
   );
 
+  test("履歴の欠損期間が再取得対象より新しくても再取得対象までの範囲を保つ", async () => {
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2026-04");
+    vi.mocked(hasCashFlowPeriod).mockImplementation(async (_db, month) => month !== "2026-05");
+    vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+
+    await runCashFlowHistoryPhase({} as never, {} as never, {
+      isHistoryMode: true,
+      activeAccountingMonth: "2026-07",
+    });
+
+    expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 4, expect.anything());
+  });
+
+  test("当月の再取得要求は通常の2か月範囲で処理する", async () => {
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2026-07");
+    vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+
+    await runCashFlowHistoryPhase({} as never, {} as never, {
+      isHistoryMode: false,
+      activeAccountingMonth: "2026-07",
+    });
+
+    expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 2, expect.anything());
+  });
+
   test.each([false, true])(
     "取得上限より古い再取得対象月は history mode=%s でも上限までに制限する",
     async (isHistoryMode) => {
@@ -461,6 +486,9 @@ describe("runCashFlowHistoryPhase", () => {
       ).resolves.toBeUndefined();
 
       expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 19, expect.anything());
+      expect(warn).toHaveBeenCalledWith(
+        "A cash flow refetch request is older than the available history window and remains pending",
+      );
     },
   );
 

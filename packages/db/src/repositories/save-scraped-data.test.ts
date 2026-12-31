@@ -977,6 +977,27 @@ describe("saveScrapedData", () => {
     await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([]);
   });
 
+  test("保存に成功した月の再取得要求だけを削除する", async () => {
+    await registerCashFlowRefetchMonth(db, "2026-04");
+    await registerCashFlowRefetchMonth(db, "2026-07");
+
+    await saveScrapedDataBatch(db, {
+      groupOnlyData: [],
+      historyMonths: [
+        {
+          month: "2026-07",
+          dateRange: { from: "2026-07-01", to: "2026-07-31" },
+          isComplete: true,
+          items: [],
+        },
+      ],
+    });
+
+    await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([
+      expect.objectContaining({ month: "2026-04" }),
+    ]);
+  });
+
   test("invalid group period replacement leaves the previous period intact", async () => {
     const data = createScrapedData();
     data.cashFlow.items = [createCashFlowItem("transaction-a")];
