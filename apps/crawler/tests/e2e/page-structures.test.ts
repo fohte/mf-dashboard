@@ -175,7 +175,7 @@ describe("crawler page structures", () => {
         skip();
         return;
       }
-      await page.locator(`#change_act_type_${CSS.escape(candidateId)}`).click();
+      await page.locator(`#change_act_type_${candidateId}`).click();
 
       const destinationSelect = page.locator("#user_asset_act_partner_account_id_hash");
       await destinationSelect.waitFor({ state: "visible", timeout: 10000 });
