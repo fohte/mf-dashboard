@@ -421,15 +421,23 @@ describe("parseDetailRow", () => {
     const unresolvedMarker = {
       count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
     } as unknown as Locator;
+    const pageLocator = vi.fn<(selector: string) => Locator>(() => unresolvedMarker);
+    const page = {
+      locator: pageLocator,
+    } as unknown as Page;
+    const rowLocator = vi
+      .fn<(selector: string) => Locator>()
+      .mockImplementation((selector) =>
+        selector === "td" ? cells : (missingElement as unknown as Locator),
+      );
     const row = {
       getAttribute: vi
         .fn<Locator["getAttribute"]>()
         .mockImplementation(async (name) =>
           name === "id" ? "js-transaction-row-a" : name === "class" ? "" : null,
         ),
-      locator: vi
-        .fn<(selector: string) => Locator>()
-        .mockImplementation((selector) => (selector === "td" ? cells : unresolvedMarker)),
+      locator: rowLocator,
+      page: vi.fn<() => Page>(() => page),
     } as unknown as Locator;
 
     await expect(parseDetailRow(row, 2026)).resolves.toMatchObject({
@@ -437,6 +445,8 @@ describe("parseDetailRow", () => {
       accountName: "Card A",
       transferTarget: undefined,
     });
+    expect(pageLocator).toHaveBeenCalledWith("#change_act_type_row-a");
+    expect(rowLocator).toHaveBeenCalledWith("td");
   });
 
   test("正常に取得した空の内容欄を保持する", async () => {
@@ -462,11 +472,15 @@ describe("parseDetailRow", () => {
         } as unknown as Locator;
       }),
     } as unknown as Locator;
+    const page = {
+      locator: vi.fn<(selector: string) => Locator>(() => missingChild),
+    } as unknown as Page;
     const row = {
       getAttribute: vi
         .fn<Locator["getAttribute"]>()
         .mockImplementation(async (name) => (name === "id" ? "js-transaction-row-a" : "")),
       locator: vi.fn<(selector: string) => Locator>().mockReturnValue(cells),
+      page: vi.fn<() => Page>(() => page),
     } as unknown as Locator;
 
     await expect(parseDetailRow(row, 2026)).resolves.toMatchObject({ description: "" });

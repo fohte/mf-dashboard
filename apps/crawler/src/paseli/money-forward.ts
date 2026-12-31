@@ -125,7 +125,7 @@ export async function readPaseliChargeRowState(
           canSwitchToTransfer: false,
         };
       }
-      const targetMarker = row.querySelector(`#change_act_type_${CSS.escape(id)}`);
+      const targetMarker = document.querySelector(`#change_act_type_${CSS.escape(id)}`);
       const transferBox = row.querySelector(".transfer_account_box");
       return {
         found: true,
@@ -133,7 +133,9 @@ export async function readPaseliChargeRowState(
         isExcluded: row.classList.contains("mf-grayout"),
         isTransfer: targetMarker !== null || transferBox !== null,
         hasTransferTarget: transferBox !== null && targetMarker === null,
-        canSwitchToTransfer: row.querySelector(".js-switch-transfer") !== null,
+        canSwitchToTransfer:
+          row.querySelector(".js-switch-transfer[data-link*='change_type=enable_transfer']") !==
+          null,
       };
     }, mfId);
   } catch {
@@ -144,7 +146,7 @@ export async function readPaseliChargeRowState(
 export async function switchPaseliChargeToTransfer(page: Page, mfId: string): Promise<void> {
   try {
     const row = page.locator(`#js-transaction-${mfId}`);
-    await row.locator(".js-switch-transfer").click();
+    await row.locator(".js-switch-transfer[data-link*='change_type=enable_transfer']").click();
     const [response] = await Promise.all([
       page.waitForResponse(
         (candidate) => candidate.url().includes("/cf/") && candidate.request().method() === "PUT",
@@ -212,6 +214,7 @@ export async function submitPaseliTransferTarget(page: Page, accountHash: string
       page.locator("#user_asset_act_partner_account_id_hash").selectOption(accountHash),
     ]);
     if (!optionsResponse.ok()) throw new Error("transfer options request failed");
+    await page.locator("#select-sub-account select option").first().waitFor({ state: "attached" });
 
     const [saveResponse] = await Promise.all([
       page.waitForResponse(
@@ -233,7 +236,7 @@ export async function isPaseliTransferTarget(page: Page, mfId: string): Promise<
       const target = row?.querySelector(".transfer_account_box");
       if (!row || !target) return false;
       return (
-        !row.querySelector(`#change_act_type_${CSS.escape(id)}`) &&
+        !document.querySelector(`#change_act_type_${CSS.escape(id)}`) &&
         (target.textContent ?? "").normalize("NFKC").toLowerCase().includes("paseli")
       );
     }, mfId);

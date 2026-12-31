@@ -77,7 +77,13 @@ describe("submitPaseliTransferTarget", () => {
       .fn<(...args: unknown[]) => Promise<{ ok: () => boolean }>>()
       .mockResolvedValue({ ok: () => true });
     const locator = vi
-      .fn<(selector: string) => { selectOption: () => Promise<void>; click: () => Promise<void> }>()
+      .fn<
+        (selector: string) => {
+          selectOption: () => Promise<void>;
+          click: () => Promise<void>;
+          first: () => { waitFor: () => Promise<void> };
+        }
+      >()
       .mockImplementation((selector) => ({
         selectOption: async () => {
           events.push(`select:${selector}`);
@@ -85,6 +91,11 @@ describe("submitPaseliTransferTarget", () => {
         click: async () => {
           events.push(`click:${selector}`);
         },
+        first: () => ({
+          waitFor: async () => {
+            events.push(`wait:${selector}`);
+          },
+        }),
       }));
     const page = {
       waitForResponse,
@@ -96,6 +107,7 @@ describe("submitPaseliTransferTarget", () => {
     expect(waitForResponse).toHaveBeenCalledTimes(2);
     expect(events).toEqual([
       "select:#user_asset_act_partner_account_id_hash",
+      "wait:#select-sub-account select option",
       "click:#submit-button_type",
     ]);
   });

@@ -319,6 +319,25 @@ describe("runPaseliPaymentImport", () => {
     expect(goto).not.toHaveBeenCalled();
   });
 
+  test("does not inspect or change charge candidates when payment registration fails", async () => {
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [payment(1, "2025-03-12"), { ...payment(2, "2025-03-13"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([
+      chargeCandidate({ type: "expense", isTransfer: false }),
+    ]);
+    mocks.submitPaseliPayment.mockRejectedValue(new Error("Payment registration failed."));
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Payment registration failed.",
+    );
+
+    expect(mocks.getPaseliChargeCandidateRows).not.toHaveBeenCalled();
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+  });
+
   test("checks transfer destination availability before changing unresolved transfers", async () => {
     mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
       status: "ready",
@@ -352,10 +371,15 @@ describe("runPaseliPaymentImport", () => {
       transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
     });
     mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
+    mocks.getPaseliAccountHash.mockImplementation(async () => {
+      events.push("account-check");
+      return "paseli-account-hash";
+    });
     mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) => {
       return states.get(mfId as string);
     });
     mocks.switchPaseliChargeToTransfer.mockImplementation(async (_page, mfId) => {
+      events.push(`switch:${mfId as string}`);
       states.set(mfId as string, unresolvedChargeState);
     });
     mocks.openPaseliTransferEditor.mockImplementation(async (_page, mfId) => {
@@ -368,10 +392,154 @@ describe("runPaseliPaymentImport", () => {
     await runPaseliPaymentImport(page, "http://crawlers.example");
 
     expect(mocks.registerCashFlowRefetchMonth).toHaveBeenCalledWith({}, "2025-03");
+    expect(events.indexOf("refetch:2025-03")).toBeLessThan(events.indexOf("account-check"));
+    expect(events.indexOf("account-check")).toBeLessThan(
+      events.indexOf(`switch:${candidate.mfId}`),
+    );
     expect(mocks.switchPaseliChargeToTransfer).toHaveBeenCalledOnce();
     expect(mocks.submitPaseliTransferTarget).toHaveBeenCalledOnce();
     expect(mocks.isPaseliTransferTarget).toHaveBeenCalledOnce();
     expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test("checks for one PASELI account before changing an expense row", async () => {
+    const candidate = chargeCandidate({ type: "expense", isTransfer: false });
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
+    mocks.readPaseliChargeRowState.mockResolvedValue(switchableChargeState);
+    mocks.getPaseliAccountHash.mockRejectedValue(
+      new Error("Exactly one PASELI account must be available as a spending source."),
+    );
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Exactly one PASELI account must be available as a spending source.",
+    );
+
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test("queues a resolved database expense month but skips resolved transfer and manual months", async () => {
+    const databaseExpense = chargeCandidate({
+      mfId: "mf-expense",
+      date: "2025-03-12",
+      type: "expense",
+      isTransfer: false,
+    });
+    const databaseTransfer = chargeCandidate({
+      mfId: "mf-transfer",
+      date: "2025-01-12",
+      type: "transfer",
+      isTransfer: true,
+    });
+    const manualRow = chargeCandidate({
+      mfId: "mf-manual",
+      date: "2025-02-12",
+      type: "expense",
+      isTransfer: false,
+    });
+    const resolvedTransferState = {
+      ...unresolvedChargeState,
+      isExcluded: true,
+      hasTransferTarget: true,
+    };
+    const states = new Map([
+      [databaseExpense.mfId, resolvedTransferState],
+      [databaseTransfer.mfId, resolvedTransferState],
+      [
+        manualRow.mfId,
+        {
+          ...switchableChargeState,
+          isManual: true,
+        },
+      ],
+    ]);
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-01-05"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([
+      databaseExpense,
+      databaseTransfer,
+      manualRow,
+    ]);
+    mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) =>
+      states.get(mfId as string),
+    );
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(mocks.registerCashFlowRefetchMonth.mock.calls.map(([, month]) => month)).toEqual([
+      "2025-03",
+    ]);
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+  });
+
+  test("queues the month of a candidate row missing from the screen", async () => {
+    const candidate = chargeCandidate({ type: "expense", isTransfer: false });
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
+    mocks.readPaseliChargeRowState.mockResolvedValue({
+      ...switchableChargeState,
+      found: false,
+      canSwitchToTransfer: false,
+    });
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(mocks.registerCashFlowRefetchMonth).toHaveBeenCalledWith({}, "2025-03");
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+  });
+
+  test("waits between changing two charge rows", async () => {
+    const first = chargeCandidate({ mfId: "mf-charge-a", type: "expense", isTransfer: false });
+    const second = chargeCandidate({ mfId: "mf-charge-b", type: "expense", isTransfer: false });
+    const unresolvedStates = new Map([
+      [first.mfId, switchableChargeState],
+      [second.mfId, switchableChargeState],
+    ]);
+    const timerSpy = vi.spyOn(globalThis, "setTimeout");
+    let activeTransferId = "";
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([first, second]);
+    mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) =>
+      unresolvedStates.get(mfId as string),
+    );
+    mocks.switchPaseliChargeToTransfer.mockImplementation(async (_page, mfId) => {
+      unresolvedStates.set(mfId as string, unresolvedChargeState);
+    });
+    mocks.openPaseliTransferEditor.mockImplementation(async (_page, mfId) => {
+      activeTransferId = mfId as string;
+    });
+    mocks.submitPaseliTransferTarget.mockImplementation(async () => {
+      unresolvedStates.set(activeTransferId, {
+        ...unresolvedChargeState,
+        hasTransferTarget: true,
+      });
+    });
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    const switchOrders = mocks.switchPaseliChargeToTransfer.mock.invocationCallOrder;
+    expect(switchOrders).toHaveLength(2);
+    expect(
+      timerSpy.mock.invocationCallOrder.some(
+        (order) => order > switchOrders[0]! && order < switchOrders[1]!,
+      ),
+    ).toBe(true);
+    expect(timerSpy).toHaveBeenCalledWith(expect.any(Function), 1000);
   });
 
   test("does not set a destination or continue after the type switch fails verification", async () => {

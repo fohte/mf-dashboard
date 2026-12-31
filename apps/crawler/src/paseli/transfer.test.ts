@@ -67,15 +67,27 @@ describe("getPaseliChargeAction", () => {
     );
   });
 
-  test("skips manual, excluded, and missing rows", () => {
+  test("skips manual, excluded expenses, and missing rows", () => {
     expect(getPaseliChargeAction({ ...state, isManual: true })).toBe("skip");
     expect(getPaseliChargeAction({ ...state, isExcluded: true })).toBe("skip");
     expect(getPaseliChargeAction({ ...state, found: false })).toBe("skip");
   });
 
-  test("recognizes transfers that already have a target", () => {
-    expect(getPaseliChargeAction({ ...state, isTransfer: true, hasTransferTarget: true })).toBe(
-      "already-set",
-    );
+  test("resumes unresolved and recognizes resolved transfers despite their excluded appearance", () => {
+    expect(
+      getPaseliChargeAction({
+        ...state,
+        isExcluded: true,
+        isTransfer: true,
+      }),
+    ).toBe("set-target");
+    expect(
+      getPaseliChargeAction({
+        ...state,
+        isExcluded: true,
+        isTransfer: true,
+        hasTransferTarget: true,
+      }),
+    ).toBe("already-set");
   });
 });

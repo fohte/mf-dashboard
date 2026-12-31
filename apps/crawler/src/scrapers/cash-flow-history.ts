@@ -444,8 +444,8 @@ export async function parseDetailRow(
 
   const type = await detectTransactionType(cells.nth(DETAIL_COLUMNS.AMOUNT), categoryText);
   const isTransfer = type === "transfer";
-  const markerCount = isTransfer ? await row.locator(`#change_act_type_${mfId}`).count?.() : 0;
-  const hasUnresolvedTransferTarget = (markerCount ?? 0) > 0;
+  const markerCount = isTransfer ? await row.page().locator(`#change_act_type_${mfId}`).count() : 0;
+  const hasUnresolvedTransferTarget = markerCount > 0;
 
   let accountName: string | undefined;
   let transferTarget: string | undefined;

@@ -406,7 +406,14 @@ async function locatePaseliChargePeriods(
 function needsCashFlowRefetch(period: PaseliChargePeriod): boolean {
   return period.candidates.some((candidate) => {
     const state = period.states.get(candidate.mfId);
-    return !state?.found || getPaseliChargeAction(state) !== "skip";
+    if (!state?.found) return true;
+
+    const action = getPaseliChargeAction(state);
+    return (
+      action === "switch-and-set-target" ||
+      action === "set-target" ||
+      (action === "already-set" && candidate.type === "expense")
+    );
   });
 }
 
@@ -455,6 +462,13 @@ async function importPaseliCharges(
     }
 
     const chronologicalPeriods = periods.toReversed();
+    const hasSwitchableCandidate = chronologicalPeriods.some((period) =>
+      period.candidates.some(
+        (candidate) => getCandidateAction(period, candidate) === "switch-and-set-target",
+      ),
+    );
+    if (hasSwitchableCandidate) await getPaseliAccountHash(page);
+
     const preflightTarget = chronologicalPeriods
       .flatMap((period) => period.candidates.map((candidate) => ({ period, candidate })))
       .find(({ period, candidate }) => getCandidateAction(period, candidate) === "set-target");

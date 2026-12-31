@@ -39,8 +39,9 @@ export function selectPaseliChargeCandidates(
 }
 
 export function getPaseliChargeAction(state: PaseliChargeRowState): PaseliChargeAction {
-  if (!state.found || state.isManual || state.isExcluded) return "skip";
+  if (!state.found || state.isManual) return "skip";
   if (state.isTransfer) return state.hasTransferTarget ? "already-set" : "set-target";
+  if (state.isExcluded) return "skip";
   if (state.canSwitchToTransfer) return "switch-and-set-target";
   return "skip";
 }
