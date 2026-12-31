@@ -43,6 +43,13 @@
       "when": 1798552988185,
       "tag": "0005_brainy_echo",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1798707642119,
+      "tag": "0006_chunky_jocasta",
+      "breakpoints": true
     }
   ]
 }

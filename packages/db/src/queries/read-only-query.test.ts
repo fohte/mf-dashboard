@@ -1289,7 +1289,7 @@ describe("executeReadOnlyQuery", () => {
     ).rejects.toThrow("許可されていないテーブル sqlite_master は参照できません。");
   });
 
-  it.each(["group_cash_flow_periods", "group_cash_flow_items"])(
+  it.each(["group_cash_flow_periods", "group_cash_flow_items", "cash_flow_refetch_months"])(
     "chat query から %s を参照できない",
     async (table) => {
       await expect(

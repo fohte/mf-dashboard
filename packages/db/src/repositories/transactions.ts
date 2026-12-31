@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, like, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, like, lt, sql } from "drizzle-orm";
 import type { Db, DbExecutor } from "../index";
 import { schema } from "../index";
 import type { CashFlowItem } from "../types";
@@ -52,6 +52,35 @@ export async function hasCashFlowPeriod(db: Db, month: string): Promise<boolean>
     .where(eq(schema.cashFlowPeriods.month, month))
     .get();
   return result !== undefined;
+}
+
+export async function registerCashFlowRefetchMonth(db: Db, month: string): Promise<void> {
+  const timestamp = now();
+  await db
+    .insert(schema.cashFlowRefetchMonths)
+    .values({ month, createdAt: timestamp, updatedAt: timestamp })
+    .onConflictDoNothing()
+    .run();
+}
+
+export async function getOldestCashFlowRefetchMonth(
+  db: Db,
+  oldestEligibleMonth: string,
+): Promise<string | null> {
+  const result = await db
+    .select({ month: schema.cashFlowRefetchMonths.month })
+    .from(schema.cashFlowRefetchMonths)
+    .where(gte(schema.cashFlowRefetchMonths.month, oldestEligibleMonth))
+    .orderBy(asc(schema.cashFlowRefetchMonths.month))
+    .get();
+  return result?.month ?? null;
+}
+
+export async function deleteCashFlowRefetchMonth(db: DbExecutor, month: string): Promise<void> {
+  await db
+    .delete(schema.cashFlowRefetchMonths)
+    .where(eq(schema.cashFlowRefetchMonths.month, month))
+    .run();
 }
 
 export async function findExistingTransactionMfIds(db: Db, mfIds: string[]): Promise<Set<string>> {

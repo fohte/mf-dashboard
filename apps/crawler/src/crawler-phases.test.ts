@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { hasGroupCashFlowPeriod } from "@mf-dashboard/db/repository/group-cash-flow";
 import { saveScrapedDataBatch } from "@mf-dashboard/db/repository/save-scraped-data";
-import { hasCashFlowPeriod } from "@mf-dashboard/db/repository/transactions";
+import {
+  getOldestCashFlowRefetchMonth,
+  hasCashFlowPeriod,
+} from "@mf-dashboard/db/repository/transactions";
 import type { CashFlowSummary } from "@mf-dashboard/db/types";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { categorizeCashFlowMonth } from "./category-decision/categorize-cash-flow.js";
@@ -74,6 +77,7 @@ vi.mock("@mf-dashboard/db/repository/save-scraped-data", () => ({
 }));
 
 vi.mock("@mf-dashboard/db/repository/transactions", () => ({
+  getOldestCashFlowRefetchMonth: vi.fn<() => Promise<string | null>>(),
   hasCashFlowPeriod: vi.fn<() => Promise<boolean>>(),
 }));
 
@@ -185,6 +189,7 @@ beforeEach(() => {
   vi.mocked(hasGroupCashFlowPeriod).mockReset();
   vi.mocked(hasGroupCashFlowPeriod).mockResolvedValue(true);
   vi.mocked(hasCashFlowPeriod).mockReset();
+  vi.mocked(getOldestCashFlowRefetchMonth).mockReset().mockResolvedValue(null);
   vi.mocked(scrapeCashFlowHistory).mockReset();
   vi.mocked(scrapeInstitutionCategories).mockReset();
   vi.mocked(switchGroup).mockReset();
@@ -425,6 +430,73 @@ describe("runCashFlowHistoryPhase", () => {
     expect(publishHistory).toHaveBeenCalledWith([], []);
   });
 
+  test.each([false, true])(
+    "再取得対象月までの範囲を history mode=%s でも取得する",
+    async (isHistoryMode) => {
+      vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2026-04");
+      vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
+      vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+
+      await runCashFlowHistoryPhase({} as never, {} as never, {
+        isHistoryMode,
+        activeAccountingMonth: "2026-07",
+      });
+
+      expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 4, expect.anything());
+    },
+  );
+
+  test("履歴の欠損期間が再取得対象より新しくても再取得対象までの範囲を保つ", async () => {
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2026-04");
+    vi.mocked(hasCashFlowPeriod).mockImplementation(async (_db, month) => month !== "2026-05");
+    vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+
+    await runCashFlowHistoryPhase({} as never, {} as never, {
+      isHistoryMode: true,
+      activeAccountingMonth: "2026-07",
+    });
+
+    expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 4, expect.anything());
+  });
+
+  test("当月の再取得要求は通常の2か月範囲で処理する", async () => {
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2026-07");
+    vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+
+    await runCashFlowHistoryPhase({} as never, {} as never, {
+      isHistoryMode: false,
+      activeAccountingMonth: "2026-07",
+    });
+
+    expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 2, expect.anything());
+  });
+
+  test("取得上限と同じ月の再取得要求は上限まで範囲を広げる", async () => {
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2025-01");
+    vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
+    vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+
+    await runCashFlowHistoryPhase({} as never, {} as never, {
+      isHistoryMode: false,
+      activeAccountingMonth: "2026-07",
+    });
+
+    expect(getOldestCashFlowRefetchMonth).toHaveBeenCalledWith(expect.anything(), "2025-01");
+    expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 19, expect.anything());
+  });
+
+  test("取得可能な再取得要求がないときは通常の2か月範囲を保つ", async () => {
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue(null);
+    vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+
+    await runCashFlowHistoryPhase({} as never, {} as never, {
+      isHistoryMode: false,
+      activeAccountingMonth: "2026-07",
+    });
+
+    expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 2, expect.anything());
+  });
+
   test("history modeで既存期間が揃っていても当月と直前期間を再取得する", async () => {
     vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
     vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
@@ -602,6 +674,7 @@ describe("runCashFlowHistoryPhase", () => {
           metadata: { kind: "month", month: "2026-05" },
         }),
       ]);
+      expect(saveScrapedDataBatch).not.toHaveBeenCalled();
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
@@ -758,6 +831,7 @@ describe("runCashFlowHistoryPhase", () => {
       ],
     };
     let scrapeIndex = 0;
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2026-05");
     vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
     vi.mocked(scrapeCashFlowHistory).mockImplementation(async () => {
       scrapeIndex += 1;
@@ -773,7 +847,7 @@ describe("runCashFlowHistoryPhase", () => {
     await runCashFlowHistoryPhase(
       db as Parameters<typeof runCashFlowHistoryPhase>[0],
       page as Parameters<typeof runCashFlowHistoryPhase>[1],
-      { isHistoryMode: false },
+      { isHistoryMode: false, activeAccountingMonth: "2026-07" },
       undefined,
       undefined,
       publishHistory,
@@ -783,8 +857,8 @@ describe("runCashFlowHistoryPhase", () => {
     expect(switchGroup).toHaveBeenNthCalledWith(1, page, "0");
     expect(switchGroup).toHaveBeenNthCalledWith(2, page, "group-a");
     expect(scrapeCashFlowHistory).toHaveBeenCalledTimes(2);
-    expect(scrapeCashFlowHistory).toHaveBeenNthCalledWith(1, page, 2, expect.anything());
-    expect(scrapeCashFlowHistory).toHaveBeenNthCalledWith(2, page, 2);
+    expect(scrapeCashFlowHistory).toHaveBeenNthCalledWith(1, page, 3, expect.anything());
+    expect(scrapeCashFlowHistory).toHaveBeenNthCalledWith(2, page, 3);
     expect(publishHistory).toHaveBeenCalledWith(
       [expect.objectContaining({ month: "2026-06" })],
       [

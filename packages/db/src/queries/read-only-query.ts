@@ -19,6 +19,7 @@ const GLOBAL_SNAPSHOT_GROUP_ID = "0";
 const EXCLUDED_CHAT_QUERY_TABLE_NAMES = new Set([
   "group_cash_flow_periods",
   "group_cash_flow_items",
+  "cash_flow_refetch_months",
 ]);
 
 const WRITE_KEYWORDS =

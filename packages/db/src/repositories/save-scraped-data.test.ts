@@ -13,6 +13,7 @@ import {
   saveScrapedData,
   saveScrapedDataBatch,
 } from "./save-scraped-data";
+import { registerCashFlowRefetchMonth } from "./transactions";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
 
@@ -957,6 +958,7 @@ describe("saveScrapedData", () => {
       ],
     });
 
+    await registerCashFlowRefetchMonth(db, "2026-07");
     await saveScrapedDataBatch(db, {
       groupOnlyData: [],
       historyMonths: [
@@ -972,6 +974,28 @@ describe("saveScrapedData", () => {
     await expect(hasGroupCashFlowPeriod(db, "group-a", "2026-07")).resolves.toBe(false);
     await expect(db.select().from(schema.groupCashFlowPeriods).all()).resolves.toEqual([]);
     await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([]);
+    await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([]);
+  });
+
+  test("保存に成功した月の再取得要求だけを削除する", async () => {
+    await registerCashFlowRefetchMonth(db, "2026-04");
+    await registerCashFlowRefetchMonth(db, "2026-07");
+
+    await saveScrapedDataBatch(db, {
+      groupOnlyData: [],
+      historyMonths: [
+        {
+          month: "2026-07",
+          dateRange: { from: "2026-07-01", to: "2026-07-31" },
+          isComplete: true,
+          items: [],
+        },
+      ],
+    });
+
+    await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([
+      expect.objectContaining({ month: "2026-04" }),
+    ]);
   });
 
   test("invalid group period replacement leaves the previous period intact", async () => {
@@ -1068,6 +1092,7 @@ describe("saveScrapedData", () => {
         ]),
       ],
     });
+    await registerCashFlowRefetchMonth(db, "2026-07");
 
     await expect(
       saveScrapedDataBatch(db, {
@@ -1101,6 +1126,9 @@ describe("saveScrapedData", () => {
     await expect(db.select().from(schema.groupCashFlowPeriods).all()).resolves.toHaveLength(1);
     await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([
       expect.objectContaining({ mfId: "transaction-old", category: "Category A" }),
+    ]);
+    await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([
+      expect.objectContaining({ month: "2026-07" }),
     ]);
   });
 
