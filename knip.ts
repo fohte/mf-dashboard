@@ -3,6 +3,7 @@ import type { KnipConfig } from "knip";
 const config: KnipConfig = {
   workspaces: {
     "apps/crawler": {
+      entry: ["hooks/**/*.ts"],
       ignore: ["src/hooks/helpers.ts"],
     },
     "apps/web": {

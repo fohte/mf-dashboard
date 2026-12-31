@@ -1,0 +1,182 @@
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { crawlAndReadPaseliTransactions } from "./api.js";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("crawlAndReadPaseliTransactions", () => {
+  test("does not read payments when crawlers reports that PASELI is disabled", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: "crawler_disabled" } }), { status: 422 }),
+      );
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).resolves.toEqual({ status: "disabled" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  test("waits for an already running crawl before reading payment history", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { activeRunId: 11 } }), { status: 409 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "running" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "success" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            transactions: [
+              {
+                id: 11,
+                date: "2025-01-12",
+                kind: "payment",
+                description: "Service A",
+                amount: 120,
+              },
+              { id: 12, date: "2025-01-13", kind: "charge", description: "Charge A", amount: 500 },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    const sleep = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined);
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher, sleep }),
+    ).resolves.toMatchObject({ status: "ready", transactions: [{ id: 11 }, { id: 12 }] });
+    expect(sleep).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    const transactionsUrl = fetcher.mock.calls[3]?.[0];
+    expect(transactionsUrl).toBeInstanceOf(URL);
+    expect((transactionsUrl as URL).searchParams.get("from")).toBe("2025-01-01");
+  });
+
+  test("reports cookie re-registration guidance after a failed crawl without exposing its error", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            runId: 11,
+            status: "failure",
+            error: { message: "private service detail" },
+          }),
+          { status: 200 },
+        ),
+      );
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).rejects.toThrow(/Re-register the PASELI crawler cookie/);
+    await expect(
+      crawlAndReadPaseliTransactions("invalid-url", "2025-01-01", { fetcher }),
+    ).rejects.toThrow("CRAWLERS_API_URL is not a valid URL.");
+  });
+
+  test("fails when the crawl stays active for the full timeout", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+      )
+      .mockImplementation(
+        async () => new Response(JSON.stringify({ runId: 11, status: "running" }), { status: 200 }),
+      );
+    let currentTime = 0;
+    const sleep = async (milliseconds: number) => {
+      currentTime += milliseconds;
+    };
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", {
+        fetcher,
+        now: () => currentTime,
+        sleep,
+        timeoutMs: 2_000,
+        pollIntervalMs: 1_000,
+      }),
+    ).rejects.toThrow("The PASELI crawl did not finish within 5 minutes.");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  test("rejects transaction dates that are not valid ISO dates", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "success" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            transactions: [
+              {
+                id: 11,
+                date: "2025-02-30",
+                kind: "payment",
+                description: "Service A",
+                amount: 120,
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).rejects.toThrow("The crawlers API returned an invalid PASELI transaction.");
+  });
+
+  test("rejects duplicate transaction IDs", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "success" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            transactions: [
+              {
+                id: 11,
+                date: "2025-02-12",
+                kind: "payment",
+                description: "Service A",
+                amount: 120,
+              },
+              {
+                id: 11,
+                date: "2025-02-13",
+                kind: "payment",
+                description: "Service B",
+                amount: 140,
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).rejects.toThrow("The crawlers API returned duplicate PASELI transaction IDs.");
+  });
+});

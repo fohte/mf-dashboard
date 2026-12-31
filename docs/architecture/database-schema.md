@@ -136,6 +136,13 @@ erDiagram
         text updated_at
     }
 
+    paseli_payments {
+        integer crawlers_transaction_id PK
+        text money_forward_transaction_id UK
+        text created_at
+        text updated_at
+    }
+
     group_cash_flow_periods {
         integer id PK
         text group_id FK "CASCADE"
@@ -254,31 +261,32 @@ erDiagram
 
 ## Indexes
 
-| Table                       | Index                                              | Type   | Columns                                   |
-| --------------------------- | -------------------------------------------------- | ------ | ----------------------------------------- |
-| group_accounts              | group_accounts_group_account_idx                   | UNIQUE | group_id, account_id                      |
-| group_accounts              | group_accounts_group_id_idx                        | INDEX  | group_id                                  |
-| group_accounts              | group_accounts_account_id_idx                      | INDEX  | account_id                                |
-| daily_snapshots             | daily_snapshots_date_idx                           | INDEX  | date                                      |
-| holding_values              | holding_values_holding_snapshot_idx                | UNIQUE | holding_id, snapshot_id                   |
-| holdings                    | holdings_account_id_idx                            | INDEX  | account_id                                |
-| accounts                    | accounts_category_id_idx                           | INDEX  | category_id                               |
-| transactions                | transactions_date_idx                              | INDEX  | date                                      |
-| transactions                | transactions_account_id_idx                        | INDEX  | account_id                                |
-| cash_flow_periods           | cash_flow_periods_month_idx                        | UNIQUE | month                                     |
-| group_cash_flow_periods     | group_cash_flow_periods_group_month_idx            | UNIQUE | group_id, month                           |
-| group_cash_flow_items       | group_cash_flow_items_period_mf_idx                | UNIQUE | period_id, mf_id                          |
-| group_cash_flow_items       | group_cash_flow_items_mf_id_idx                    | INDEX  | mf_id                                     |
-| bank_forecast_dismissals    | bank_forecast_dismissals_candidate_idx             | UNIQUE | account_id, direction, recurring_identity |
-| bank_forecast_dismissals    | bank_forecast_dismissals_account_id_idx            | INDEX  | account_id                                |
-| bank_forecast_manual_events | bank_forecast_manual_events_group_account_date_idx | INDEX  | group_id, account_id, date                |
-| asset_history               | asset_history_group_date_idx                       | UNIQUE | group_id, date                            |
-| asset_history               | asset_history_group_id_idx                         | INDEX  | group_id                                  |
-| asset_history_categories    | asset_history_categories_history_category_idx      | UNIQUE | asset_history_id, category_name           |
-| spending_targets            | spending_targets_group_category_idx                | UNIQUE | group_id, large_category_id               |
-| spending_targets            | spending_targets_group_id_idx                      | INDEX  | group_id                                  |
-| analytics_reports           | analytics_reports_group_date_idx                   | UNIQUE | group_id, date                            |
-| analytics_reports           | analytics_reports_group_id_idx                     | INDEX  | group_id                                  |
+| Table                       | Index                                               | Type   | Columns                                   |
+| --------------------------- | --------------------------------------------------- | ------ | ----------------------------------------- |
+| group_accounts              | group_accounts_group_account_idx                    | UNIQUE | group_id, account_id                      |
+| group_accounts              | group_accounts_group_id_idx                         | INDEX  | group_id                                  |
+| group_accounts              | group_accounts_account_id_idx                       | INDEX  | account_id                                |
+| daily_snapshots             | daily_snapshots_date_idx                            | INDEX  | date                                      |
+| holding_values              | holding_values_holding_snapshot_idx                 | UNIQUE | holding_id, snapshot_id                   |
+| holdings                    | holdings_account_id_idx                             | INDEX  | account_id                                |
+| accounts                    | accounts_category_id_idx                            | INDEX  | category_id                               |
+| transactions                | transactions_date_idx                               | INDEX  | date                                      |
+| transactions                | transactions_account_id_idx                         | INDEX  | account_id                                |
+| cash_flow_periods           | cash_flow_periods_month_idx                         | UNIQUE | month                                     |
+| paseli_payments             | paseli_payments_money_forward_transaction_id_unique | UNIQUE | money_forward_transaction_id              |
+| group_cash_flow_periods     | group_cash_flow_periods_group_month_idx             | UNIQUE | group_id, month                           |
+| group_cash_flow_items       | group_cash_flow_items_period_mf_idx                 | UNIQUE | period_id, mf_id                          |
+| group_cash_flow_items       | group_cash_flow_items_mf_id_idx                     | INDEX  | mf_id                                     |
+| bank_forecast_dismissals    | bank_forecast_dismissals_candidate_idx              | UNIQUE | account_id, direction, recurring_identity |
+| bank_forecast_dismissals    | bank_forecast_dismissals_account_id_idx             | INDEX  | account_id                                |
+| bank_forecast_manual_events | bank_forecast_manual_events_group_account_date_idx  | INDEX  | group_id, account_id, date                |
+| asset_history               | asset_history_group_date_idx                        | UNIQUE | group_id, date                            |
+| asset_history               | asset_history_group_id_idx                          | INDEX  | group_id                                  |
+| asset_history_categories    | asset_history_categories_history_category_idx       | UNIQUE | asset_history_id, category_name           |
+| spending_targets            | spending_targets_group_category_idx                 | UNIQUE | group_id, large_category_id               |
+| spending_targets            | spending_targets_group_id_idx                       | INDEX  | group_id                                  |
+| analytics_reports           | analytics_reports_group_date_idx                    | UNIQUE | group_id, date                            |
+| analytics_reports           | analytics_reports_group_id_idx                      | INDEX  | group_id                                  |
 
 ## ON DELETE Actions
 

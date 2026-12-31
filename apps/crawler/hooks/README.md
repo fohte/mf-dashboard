@@ -15,6 +15,10 @@ MoneyForward への認証成功後、家計簿データの取得前に自動実�
 
 Hook の失敗理由は進捗には表示されません。ログには失敗した hook のファイル名とエラーメッセージの 1 行目が出ます。Slack、Discord、Sentry に送るエラーメッセージも 1 行目だけです。個人情報の漏えいを防ぐため、例外メッセージや例外に渡す値に、取引明細の内容、金額、口座名を含めないでください。
 
+## PASELI 利用明細の登録
+
+`20-paseli-payments.ts` は `CRAWLERS_API_URL` から PASELI の利用明細を取得します。環境変数がない場合は何もせず、crawlers で PASELI が無効の場合はその状態をログに出して Money Forward への登録を省略します。crawlers の PASELI crawler を有効にすると、利用明細の登録が始まります。
+
 ## hook の作り方
 
 ### 1. ファイルを作成する
