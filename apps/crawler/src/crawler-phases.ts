@@ -290,19 +290,14 @@ export async function runCashFlowHistoryPhase(
   // Always refresh the current and previous periods so transactions posted late by an
   // institution are incorporated.
   let monthsToFetch = Math.min(2, maxMonths);
-  const oldestRefetchMonth = await getOldestCashFlowRefetchMonth(db);
+  const oldestFetchableMonth = getHistoryMonthFromAnchor(activeAccountingMonth, maxMonths - 1);
+  const oldestRefetchMonth = await getOldestCashFlowRefetchMonth(db, oldestFetchableMonth);
   if (oldestRefetchMonth && oldestRefetchMonth <= activeAccountingMonth) {
-    const oldestFetchableMonth = getHistoryMonthFromAnchor(activeAccountingMonth, maxMonths - 1);
     while (
       monthsToFetch < maxMonths &&
       getHistoryMonthFromAnchor(activeAccountingMonth, monthsToFetch - 1) > oldestRefetchMonth
     ) {
       monthsToFetch += 1;
-    }
-    if (oldestRefetchMonth < oldestFetchableMonth) {
-      warn(
-        "A cash flow refetch request is older than the available history window and remains pending",
-      );
     }
     if (monthsToFetch > Math.min(2, maxMonths)) {
       info("Extending cash flow history to include queued refetch requests");

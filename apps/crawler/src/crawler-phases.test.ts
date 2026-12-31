@@ -471,26 +471,32 @@ describe("runCashFlowHistoryPhase", () => {
     expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 2, expect.anything());
   });
 
-  test.each([false, true])(
-    "取得上限より古い再取得対象月は history mode=%s でも上限までに制限する",
-    async (isHistoryMode) => {
-      vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2020-01");
-      vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
-      vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+  test("取得上限と同じ月の再取得要求は上限まで範囲を広げる", async () => {
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue("2025-01");
+    vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);
+    vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
 
-      await expect(
-        runCashFlowHistoryPhase({} as never, {} as never, {
-          isHistoryMode,
-          activeAccountingMonth: "2026-07",
-        }),
-      ).resolves.toBeUndefined();
+    await runCashFlowHistoryPhase({} as never, {} as never, {
+      isHistoryMode: false,
+      activeAccountingMonth: "2026-07",
+    });
 
-      expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 19, expect.anything());
-      expect(warn).toHaveBeenCalledWith(
-        "A cash flow refetch request is older than the available history window and remains pending",
-      );
-    },
-  );
+    expect(getOldestCashFlowRefetchMonth).toHaveBeenCalledWith(expect.anything(), "2025-01");
+    expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 19, expect.anything());
+  });
+
+  test("取得上限より1か月古い再取得要求は範囲を広げない", async () => {
+    vi.mocked(getOldestCashFlowRefetchMonth).mockResolvedValue(null);
+    vi.mocked(scrapeCashFlowHistory).mockResolvedValue([]);
+
+    await runCashFlowHistoryPhase({} as never, {} as never, {
+      isHistoryMode: false,
+      activeAccountingMonth: "2026-07",
+    });
+
+    expect(getOldestCashFlowRefetchMonth).toHaveBeenCalledWith(expect.anything(), "2025-01");
+    expect(scrapeCashFlowHistory).toHaveBeenCalledWith(expect.anything(), 2, expect.anything());
+  });
 
   test("history modeで既存期間が揃っていても当月と直前期間を再取得する", async () => {
     vi.mocked(hasCashFlowPeriod).mockResolvedValue(true);

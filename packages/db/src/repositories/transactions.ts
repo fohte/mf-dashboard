@@ -63,10 +63,14 @@ export async function registerCashFlowRefetchMonth(db: Db, month: string): Promi
     .run();
 }
 
-export async function getOldestCashFlowRefetchMonth(db: Db): Promise<string | null> {
+export async function getOldestCashFlowRefetchMonth(
+  db: Db,
+  oldestEligibleMonth: string,
+): Promise<string | null> {
   const result = await db
     .select({ month: schema.cashFlowRefetchMonths.month })
     .from(schema.cashFlowRefetchMonths)
+    .where(gte(schema.cashFlowRefetchMonths.month, oldestEligibleMonth))
     .orderBy(asc(schema.cashFlowRefetchMonths.month))
     .get();
   return result?.month ?? null;

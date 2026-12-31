@@ -170,12 +170,10 @@ pnpm --filter @mf-dashboard/crawler dev:scrape
 
 Scraping mode is inferred from database existence:
 
-- A row in cash_flow_refetch_months extends either mode through the oldest queued month, within that same history limit. The row is removed only when that month's transactions are saved, so acquisition or save failures leave it queued for the next run.
-- A queued month older than the history limit remains queued and causes the crawler to fetch the capped range on each run.
-
 - If `data/moneyforward.db` exists, `month` mode re-fetches the current and previous accounting periods so delayed transactions and category updates are incorporated.
 - If it does not exist, `history` mode fetches from January of the previous year through the current accounting period.
 - For testing, set `SCRAPE_MODE=history` or `SCRAPE_MODE=month` to override detection.
 - To remove groups no longer present in Money Forward, run with `CLEANUP_GROUPS=true`. Otherwise, groups are only upserted and never deleted.
+- A row in `cash_flow_refetch_months` extends either mode through the oldest queued month within that same history limit. The row is removed only when that month's transactions are saved, so acquisition or save failures leave it queued for the next run.
 
 To re-fetch historical data, delete `data/moneyforward.db`, then start the crawler. Confirm the database is the intended target before deleting it.
