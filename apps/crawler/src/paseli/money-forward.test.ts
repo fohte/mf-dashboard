@@ -149,7 +149,7 @@ describe("submitPaseliTransferTarget", () => {
       },
       first: () => ({
         waitFor: async () => {
-          events.push(`wait:${selector}`);
+          events.push(`wait:first:${selector}`);
         },
       }),
       locator: (child) => ({
@@ -159,6 +159,9 @@ describe("submitPaseliTransferTarget", () => {
       }),
       waitFor: async () => {
         events.push(`wait:${selector}`);
+        if (selector === "[name='user_asset_act[partner_sub_account_id_hash]']") {
+          throw new Error("Strict mode: multiple matching form fields.");
+        }
       },
     }));
     const page = {
@@ -175,7 +178,7 @@ describe("submitPaseliTransferTarget", () => {
     expect(events).toEqual([
       "select:#user_asset_act_partner_account_id_hash",
       "finished:fetch_transfer",
-      "wait:[name='user_asset_act[partner_sub_account_id_hash]']",
+      "wait:first:[name='user_asset_act[partner_sub_account_id_hash]']",
       "delay:2000",
       "click:#submit-button_type",
     ]);
