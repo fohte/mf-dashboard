@@ -149,6 +149,64 @@ describe("crawler page structures", () => {
     });
   });
 
+  test("cash flowの振替先フォームに必要な項目がある", async ({ skip }) => {
+    await withNewPage(context, async (page) => {
+      await gotoPage(page, mfUrls.cashFlow, "/cf");
+      const detailTable = page.locator("#cf-detail-table");
+      await detailTable.waitFor({ state: "visible", timeout: 10000 });
+
+      // Production scans all historical candidates; this read-only E2E inspects one current-page candidate.
+      const candidateId = await detailTable
+        .locator("tbody tr[id^='js-transaction-']")
+        .evaluateAll((rows) => {
+          for (const row of rows) {
+            const id = row.id.slice("js-transaction-".length);
+            if (!id) continue;
+            const marker = document.querySelector(`#change_act_type_${CSS.escape(id)}`);
+            const disableLink = row.querySelector(
+              ".js-switch-transfer[data-link*='change_type=disable_transfer']",
+            );
+            if (marker && disableLink) return id;
+          }
+          return null;
+        });
+
+      if (!candidateId) {
+        skip();
+        return;
+      }
+      await page.locator(`#change_act_type_${CSS.escape(candidateId)}`).click();
+
+      const destinationSelect = page.locator("#user_asset_act_partner_account_id_hash");
+      await destinationSelect.waitFor({ state: "visible", timeout: 10000 });
+      expect(await destinationSelect.count()).toBe(1);
+      const paseliOptionValue = await destinationSelect.locator("option").evaluateAll((options) => {
+        const option = options.find((candidate) =>
+          (candidate.textContent ?? "").normalize("NFKC").toLowerCase().includes("paseli"),
+        );
+        return option?.value ?? null;
+      });
+      if (!paseliOptionValue) {
+        skip();
+        return;
+      }
+
+      await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url().includes("/cf/fetch_transfer") && response.request().method() === "POST",
+        ),
+        destinationSelect.selectOption(paseliOptionValue),
+      ]);
+      const subAccount = page.locator("[name='user_asset_act[partner_sub_account_id_hash]']");
+      await subAccount.waitFor({ state: "attached", timeout: 10000 });
+      expect(await subAccount.count()).toBe(1);
+      const saveButton = page.locator("#submit-button_type");
+      await saveButton.waitFor({ state: "attached", timeout: 10000 });
+      expect(await saveButton.count()).toBe(1);
+    });
+  });
+
   test("cash flowの振替切替リンクに有効な操作が指定されている", async ({ skip }) => {
     await withNewPage(context, async (page) => {
       await gotoPage(page, mfUrls.cashFlow, "/cf");

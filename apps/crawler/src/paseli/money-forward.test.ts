@@ -41,6 +41,19 @@ function response(
   } as MoneyForwardResponse;
 }
 
+function mockLocator(overrides: Partial<MockLocator> = {}): MockLocator {
+  return {
+    click: async () => undefined,
+    first: () => ({ waitFor: async () => undefined }),
+    locator: () => {
+      throw new Error("Unexpected nested locator.");
+    },
+    selectOption: async () => undefined,
+    waitFor: async () => undefined,
+    ...overrides,
+  };
+}
+
 describe("selectPaseliAccountHash", () => {
   test("returns the only PASELI account option", () => {
     expect(
@@ -180,15 +193,11 @@ describe("submitPaseliTransferTarget", () => {
       return optionsResponse;
     });
     const save = vi.fn<() => Promise<void>>(async () => undefined);
-    const locator = vi.fn<(selector: string) => MockLocator>((selector) => ({
-      selectOption: async () => undefined,
-      click: selector === "#submit-button_type" ? save : async () => undefined,
-      first: () => ({ waitFor: async () => undefined }),
-      locator: () => {
-        throw new Error("Unexpected nested locator.");
-      },
-      waitFor: async () => undefined,
-    }));
+    const locator = vi.fn<(selector: string) => MockLocator>((selector) =>
+      mockLocator({
+        click: selector === "#submit-button_type" ? save : async () => undefined,
+      }),
+    );
     const waitForTimeout = vi.fn<(milliseconds: number) => Promise<void>>(async () => undefined);
     const page = { waitForResponse, locator, waitForTimeout } as unknown as Page;
 
@@ -209,15 +218,7 @@ describe("submitPaseliTransferTarget", () => {
       },
     );
     const click = vi.fn<() => Promise<void>>(async () => undefined);
-    const locator = vi.fn<(selector: string) => MockLocator>((_selector) => ({
-      selectOption: async () => undefined,
-      click,
-      first: () => ({ waitFor: async () => undefined }),
-      locator: () => {
-        throw new Error("Unexpected nested locator.");
-      },
-      waitFor: async () => undefined,
-    }));
+    const locator = vi.fn<(selector: string) => MockLocator>(() => mockLocator({ click }));
     const page = {
       waitForResponse,
       locator,
@@ -241,15 +242,7 @@ describe("submitPaseliTransferTarget", () => {
         return match;
       },
     );
-    const locator = vi.fn<(selector: string) => MockLocator>(() => ({
-      selectOption: async () => undefined,
-      click: async () => undefined,
-      first: () => ({ waitFor: async () => undefined }),
-      locator: () => {
-        throw new Error("Unexpected nested locator.");
-      },
-      waitFor: async () => undefined,
-    }));
+    const locator = vi.fn<(selector: string) => MockLocator>(() => mockLocator());
     const page = {
       waitForResponse,
       locator,
@@ -275,16 +268,13 @@ describe("switchPaseliChargeToTransfer", () => {
     );
     const locator = vi.fn<(selector: string) => MockLocator>((selector) => {
       selectors.push(selector);
-      return {
+      return mockLocator({
         locator: (child: string) => {
           selectors.push(child);
           return { click: async () => undefined };
         },
-        selectOption: async () => undefined,
-        first: () => ({ waitFor: async () => undefined }),
         click: async () => undefined,
-        waitFor: async () => undefined,
-      };
+      });
     });
     const page = { waitForResponse, locator } as unknown as Page;
 
