@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
+  assertPaseliAccountOptionsAvailable,
   selectPaseliAccountHash,
   selectPaseliTransferAccountHash,
   switchPaseliChargeToTransfer,
@@ -63,13 +64,10 @@ describe("selectPaseliAccountHash", () => {
 
   test("also requires a unique transfer destination before a charge can be changed", () => {
     expect(() =>
-      selectPaseliAccountHash(
-        [
-          { value: "account-a", label: "PASELI (1,200円)" },
-          { value: "account-b", label: "PASELI Wallet" },
-        ],
-        { requireUniqueTransferDestination: true },
-      ),
+      assertPaseliAccountOptionsAvailable([
+        { value: "account-a", label: "PASELI (1,200円)" },
+        { value: "account-b", label: "PASELI Wallet" },
+      ]),
     ).toThrow("Exactly one PASELI transfer destination must be available.");
   });
 });

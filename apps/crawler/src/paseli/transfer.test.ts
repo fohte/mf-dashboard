@@ -24,6 +24,7 @@ describe("selectPaseliChargeCandidates", () => {
         row(),
         row({ mfId: "mf-b", type: "transfer", isTransfer: true }),
         row({ mfId: "mf-c", type: "transfer", isTransfer: true, transferTargetAccountId: 2 }),
+        row({ mfId: "mf-h", isExcludedFromCalculation: true }),
         row({
           mfId: "mf-d",
           type: "transfer",
@@ -40,6 +41,23 @@ describe("selectPaseliChargeCandidates", () => {
     );
 
     expect(candidates.map(({ mfId }) => mfId)).toEqual(["mf-a", "mf-b", "mf-d"]);
+  });
+
+  test("keeps a configured transfer candidate when its account is unresolved in the database", () => {
+    expect(
+      selectPaseliChargeCandidates(
+        [
+          row({
+            type: "transfer",
+            isTransfer: true,
+            accountId: null,
+            transferTargetAccountId: 2,
+          }),
+        ],
+        "2025-01-01",
+        "2025-02-01",
+      ),
+    ).toHaveLength(1);
   });
 
   test("uses the later of the history range and crawler's oldest date", () => {

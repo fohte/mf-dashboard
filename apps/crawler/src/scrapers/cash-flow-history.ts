@@ -282,6 +282,31 @@ async function parseAccountCell(
   };
 }
 
+export function resolveCashFlowAccountFields({
+  accountFrom,
+  accountTo,
+  hasTransferBox,
+  isTransfer,
+  hasUnresolvedTransferTarget,
+}: {
+  accountFrom?: string;
+  accountTo?: string;
+  hasTransferBox: boolean;
+  isTransfer: boolean;
+  hasUnresolvedTransferTarget: boolean;
+}): { accountName: string | undefined; transferTarget: string | undefined } {
+  if (isTransfer && hasUnresolvedTransferTarget) {
+    return { accountName: accountFrom || undefined, transferTarget: undefined };
+  }
+  if (hasTransferBox) {
+    return { accountName: accountTo || undefined, transferTarget: accountFrom || undefined };
+  }
+  if (isTransfer && accountFrom && !accountFrom.includes("口座")) {
+    return { accountName: undefined, transferTarget: accountFrom };
+  }
+  return { accountName: accountFrom || undefined, transferTarget: undefined };
+}
+
 /**
  * ページから表示中の月を検出する
  */
@@ -447,24 +472,13 @@ export async function parseDetailRow(
   const markerCount = isTransfer ? await row.page().locator(`#change_act_type_${mfId}`).count() : 0;
   const hasUnresolvedTransferTarget = markerCount > 0;
 
-  let accountName: string | undefined;
-  let transferTarget: string | undefined;
-
-  if (hasTransferBox) {
-    // 振替の場合、下段（transfer_account_box）がこのトランザクションの所有者
-    // 上段が振替相手先（送金元/送金先）
-    accountName = accountTo || undefined;
-    transferTarget = accountFrom || undefined;
-  } else if (
-    isTransfer &&
-    !hasUnresolvedTransferTarget &&
-    accountFrom &&
-    !accountFrom.includes("口座")
-  ) {
-    transferTarget = accountFrom;
-  } else if (accountFrom) {
-    accountName = accountFrom;
-  }
+  const { accountName, transferTarget } = resolveCashFlowAccountFields({
+    accountFrom,
+    accountTo,
+    hasTransferBox,
+    isTransfer,
+    hasUnresolvedTransferTarget,
+  });
 
   return {
     mfId,

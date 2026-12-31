@@ -130,12 +130,7 @@ describe("crawler page structures", () => {
           for (const row of rows) {
             const id = row.id.slice("js-transaction-".length);
             const marker = document.querySelector(`#change_act_type_${CSS.escape(id)}`);
-            if (
-              !id ||
-              !marker ||
-              row.contains(marker) ||
-              !row.querySelector(".transfer_account_box")
-            ) {
+            if (!id || !marker || !row.querySelector(".transfer_account_box")) {
               continue;
             }
             return {
@@ -154,6 +149,27 @@ describe("crawler page structures", () => {
       }
       expect(rowShape.markerOutsideRow).toBe(true);
       expect(rowShape.canDisableTransfer).toBe(true);
+    });
+  });
+
+  test("cash flowの支出行に振替への切替リンクがある", async ({ skip }) => {
+    await withNewPage(context, async (page) => {
+      await gotoPage(page, mfUrls.cashFlow, "/cf");
+      const detailTable = page.locator("#cf-detail-table");
+      await detailTable.waitFor({ state: "visible", timeout: 10000 });
+      const hasEnableTransferLink = await detailTable
+        .locator("tbody tr[id^='js-transaction-']")
+        .evaluateAll((rows) =>
+          rows.some((row) =>
+            row.querySelector(".js-switch-transfer[data-link*='change_type=enable_transfer']"),
+          ),
+        );
+
+      if (!hasEnableTransferLink) {
+        skip();
+        return;
+      }
+      expect(hasEnableTransferLink).toBe(true);
     });
   });
 

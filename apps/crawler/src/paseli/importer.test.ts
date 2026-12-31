@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   crawlAndReadPaseliTransactions:
     vi.fn<(baseUrl: string, from: string) => Promise<PaseliCrawlResult>>(),
   getDb: vi.fn<() => object>(),
+  assertPaseliAccountsAvailable: vi.fn<(...args: unknown[]) => Promise<void>>(),
   getPaseliChargeCandidateRows:
     vi.fn<(db: object, from: string) => Promise<PaseliChargeCandidateRow[]>>(),
   getPaseliPaymentMappings: vi.fn<(db: object) => Promise<PaseliPaymentMapping[]>>(),
@@ -64,6 +65,7 @@ vi.mock("./api.js", () => ({
   crawlAndReadPaseliTransactions: mocks.crawlAndReadPaseliTransactions,
 }));
 vi.mock("./money-forward.js", () => ({
+  assertPaseliAccountsAvailable: mocks.assertPaseliAccountsAvailable,
   getPaseliAccountHash: mocks.getPaseliAccountHash,
   getPaseliTransferAccountHash: mocks.getPaseliTransferAccountHash,
   isPaseliTransferTarget: mocks.isPaseliTransferTarget,
@@ -172,6 +174,7 @@ beforeEach(() => {
   databaseMappings = [];
   events = [];
   mocks.getDb.mockReturnValue({});
+  mocks.assertPaseliAccountsAvailable.mockResolvedValue(undefined);
   mocks.getPaseliChargeCandidateRows.mockResolvedValue([]);
   mocks.getPaseliPaymentMappings.mockImplementation(async () => [...databaseMappings]);
   mocks.confirmPaseliPaymentMapping.mockImplementation(async (_db, id, moneyForwardId) => {
@@ -372,9 +375,8 @@ describe("runPaseliPaymentImport", () => {
       transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
     });
     mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
-    mocks.getPaseliAccountHash.mockImplementation(async () => {
+    mocks.assertPaseliAccountsAvailable.mockImplementation(async () => {
       events.push("account-check");
-      return "paseli-account-hash";
     });
     mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) => {
       return states.get(mfId as string);
@@ -411,7 +413,7 @@ describe("runPaseliPaymentImport", () => {
     });
     mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
     mocks.readPaseliChargeRowState.mockResolvedValue(switchableChargeState);
-    mocks.getPaseliAccountHash.mockRejectedValue(
+    mocks.assertPaseliAccountsAvailable.mockRejectedValue(
       new Error("Exactly one PASELI transfer destination must be available."),
     );
 
@@ -419,9 +421,7 @@ describe("runPaseliPaymentImport", () => {
       "Exactly one PASELI transfer destination must be available.",
     );
 
-    expect(mocks.getPaseliAccountHash).toHaveBeenCalledWith(page, {
-      requireUniqueTransferDestination: true,
-    });
+    expect(mocks.assertPaseliAccountsAvailable).toHaveBeenCalledWith(page);
     expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
     expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
     expect(dispose).toHaveBeenCalledOnce();

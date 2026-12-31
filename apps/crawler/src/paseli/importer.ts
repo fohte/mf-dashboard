@@ -25,6 +25,7 @@ import {
 import { createGroupScope, NO_GROUP_ID, switchGroup } from "../scrapers/group.js";
 import { crawlAndReadPaseliTransactions, type PaseliTransaction } from "./api.js";
 import {
+  assertPaseliAccountsAvailable,
   getPaseliAccountHash,
   getPaseliTransferAccountHash,
   isPaseliTransferTarget,
@@ -505,9 +506,7 @@ async function importPaseliCharges(
         (candidate) => getCandidateAction(period, candidate) === "switch-and-set-target",
       ),
     );
-    if (hasSwitchableCandidate) {
-      await getPaseliAccountHash(page, { requireUniqueTransferDestination: true });
-    }
+    if (hasSwitchableCandidate) await assertPaseliAccountsAvailable(page);
 
     const preflightTarget = chronologicalPeriods
       .flatMap((period) => period.candidates.map((candidate) => ({ period, candidate })))

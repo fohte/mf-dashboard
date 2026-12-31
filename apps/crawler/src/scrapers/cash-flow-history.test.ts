@@ -5,6 +5,7 @@ import {
   extractCashFlowFromPage,
   isSupportedCashFlowAmount,
   parseDetailRow,
+  resolveCashFlowAccountFields,
   resolveCashFlowDate,
   resolveCashFlowPeriod,
   scrapeCashFlowHistory,
@@ -695,5 +696,31 @@ describe("parseDetailRow", () => {
     } as unknown as Locator;
 
     await expect(parseDetailRow(row, 2026)).rejects.toThrow("Incomplete cash flow transaction row");
+  });
+});
+
+describe("resolveCashFlowAccountFields", () => {
+  test("does not save the source account as the target while a transfer target is unresolved", () => {
+    expect(
+      resolveCashFlowAccountFields({
+        accountFrom: "Card A",
+        accountTo: "PASELI Wallet",
+        hasTransferBox: true,
+        isTransfer: true,
+        hasUnresolvedTransferTarget: true,
+      }),
+    ).toEqual({ accountName: "Card A", transferTarget: undefined });
+  });
+
+  test("uses the transfer box owner and partner when the transfer target is resolved", () => {
+    expect(
+      resolveCashFlowAccountFields({
+        accountFrom: "Card A",
+        accountTo: "PASELI Wallet",
+        hasTransferBox: true,
+        isTransfer: true,
+        hasUnresolvedTransferTarget: false,
+      }),
+    ).toEqual({ accountName: "PASELI Wallet", transferTarget: "Card A" });
   });
 });
