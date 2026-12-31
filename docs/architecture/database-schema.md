@@ -138,7 +138,7 @@ erDiagram
 
     paseli_payments {
         integer crawlers_transaction_id PK
-        text money_forward_transaction_id UK
+        text money_forward_transaction_id UK "NULL while awaiting confirmation"
         text created_at
         text updated_at
     }

@@ -2,12 +2,12 @@ import type { CashFlowItem } from "@mf-dashboard/db/types";
 import { describe, expect, test } from "vitest";
 import type { PaseliTransaction } from "./api.js";
 import {
+  findNewPaseliPaymentRow,
   groupPaseliPayments,
   isMatchingPaseliExpense,
   normalizePaseliDescription,
   planPaseliRegistrations,
   selectPendingPaseliPayments,
-  verifyPaseliPaymentMappings,
 } from "./reconcile.js";
 
 function payment(id: number, options: Partial<PaseliTransaction> = {}): PaseliTransaction {
@@ -71,45 +71,82 @@ describe("PASELI payment reconciliation", () => {
     expect(isMatchingPaseliExpense(cashFlowItem("mf-c", { isTransfer: true }), source)).toBe(false);
   });
 
-  test("registers only the shortfall for identical source payments", () => {
+  test("maps existing rows to source payments and registers only the shortfall", () => {
     const result = planPaseliRegistrations(
       [payment(1), payment(2), payment(3)],
       [cashFlowItem("mf-a")],
       new Set(),
     );
 
-    expect(result.groups).toHaveLength(1);
+    expect(result.mappings).toEqual([
+      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-a" },
+    ]);
     expect(result.registrations.map(({ id }) => id)).toEqual([2, 3]);
   });
 
-  test("ignores rows already linked to recorded source IDs", () => {
+  test("maps only the required number of matching rows and ignores excess rows", () => {
+    const result = planPaseliRegistrations(
+      [payment(1), payment(2)],
+      [cashFlowItem("mf-c"), cashFlowItem("mf-a"), cashFlowItem("mf-b")],
+      new Set(),
+    );
+
+    expect(result.mappings).toEqual([
+      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-a" },
+      { crawlersTransactionId: 2, moneyForwardTransactionId: "mf-b" },
+    ]);
+    expect(result.registrations).toEqual([]);
+  });
+
+  test("does not reuse a row already mapped to another source payment", () => {
     const result = planPaseliRegistrations(
       [payment(2)],
       [cashFlowItem("mf-a"), cashFlowItem("mf-b")],
       new Set(["mf-a"]),
     );
 
+    expect(result.mappings).toEqual([
+      { crawlersTransactionId: 2, moneyForwardTransactionId: "mf-b" },
+    ]);
     expect(result.registrations).toEqual([]);
   });
 
-  test("maps identical payments to distinct Money Forward rows after count verification", () => {
+  test("maps identical payments to distinct Money Forward rows", () => {
     const groups = groupPaseliPayments([payment(1), payment(2)]);
-    const mappings = verifyPaseliPaymentMappings(
-      groups,
+    const result = planPaseliRegistrations(
+      groups.flatMap((group) => group.payments),
       [cashFlowItem("mf-b"), cashFlowItem("mf-a")],
       new Set(),
-      "2025-02",
     );
 
-    expect(mappings).toEqual([
+    expect(result.mappings).toEqual([
       { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-a" },
       { crawlersTransactionId: 2, moneyForwardTransactionId: "mf-b" },
     ]);
   });
 
-  test("fails count verification without exposing transaction details", () => {
+  test("confirms a new expense by ID, date, and amount when Money Forward changed its content", () => {
+    expect(
+      findNewPaseliPaymentRow(
+        new Set(["mf-before"]),
+        [cashFlowItem("mf-before"), cashFlowItem("mf-new", { description: "Changed text" })],
+        payment(1),
+        "2025-02",
+      ),
+    ).toBe("mf-new");
+  });
+
+  test("fails verification unless exactly one new matching expense exists", () => {
+    expect(() => findNewPaseliPaymentRow(new Set(), [], payment(1), "2025-02")).toThrow(
+      /^PASELI payment confirmation failed for accounting month 2025-02\.$/,
+    );
     expect(() =>
-      verifyPaseliPaymentMappings(groupPaseliPayments([payment(1)]), [], new Set(), "2025-02"),
-    ).toThrow(/^PASELI payment count verification failed for accounting month 2025-02\.$/);
+      findNewPaseliPaymentRow(
+        new Set(),
+        [cashFlowItem("mf-a"), cashFlowItem("mf-b")],
+        payment(1),
+        "2025-02",
+      ),
+    ).toThrow(/^PASELI payment confirmation failed for accounting month 2025-02\.$/);
   });
 });

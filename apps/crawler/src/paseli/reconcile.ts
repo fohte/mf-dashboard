@@ -8,9 +8,12 @@ export interface PaseliPaymentGroup {
 }
 
 export interface PaseliRegistrationPlan {
-  groups: PaseliPaymentGroup[];
+  mappings: ConfirmedPaseliPaymentMapping[];
   registrations: PaseliTransaction[];
-  hasExcessMatches: boolean;
+}
+
+interface ConfirmedPaseliPaymentMapping extends PaseliPaymentMapping {
+  moneyForwardTransactionId: string;
 }
 
 export function normalizePaseliDescription(description: string): string {
@@ -71,55 +74,55 @@ export function planPaseliRegistrations(
   existingItems: readonly CashFlowItem[],
   recordedMoneyForwardIds: ReadonlySet<string>,
 ): PaseliRegistrationPlan {
-  const groups = groupPaseliPayments(payments);
+  const mappings: ConfirmedPaseliPaymentMapping[] = [];
   const registrations: PaseliTransaction[] = [];
-  let hasExcessMatches = false;
+  const assignedMoneyForwardIds = new Set(recordedMoneyForwardIds);
 
-  for (const group of groups) {
+  for (const group of groupPaseliPayments(payments)) {
     const reference = group.payments[0];
     if (!reference) continue;
-    const existingCount = existingItems.filter(
-      (item) => !recordedMoneyForwardIds.has(item.mfId) && isMatchingPaseliExpense(item, reference),
-    ).length;
-    if (existingCount > group.payments.length) hasExcessMatches = true;
-    if (existingCount < group.payments.length) {
-      registrations.push(...group.payments.slice(existingCount));
-    }
-  }
 
-  return { groups, registrations, hasExcessMatches };
-}
-
-export function verifyPaseliPaymentMappings(
-  groups: readonly PaseliPaymentGroup[],
-  existingItems: readonly CashFlowItem[],
-  recordedMoneyForwardIds: ReadonlySet<string>,
-  month: string,
-): PaseliPaymentMapping[] {
-  const mappings: PaseliPaymentMapping[] = [];
-  for (const group of groups) {
-    const reference = group.payments[0];
-    if (!reference) continue;
     const matches = existingItems
       .filter(
         (item) =>
-          !recordedMoneyForwardIds.has(item.mfId) && isMatchingPaseliExpense(item, reference),
+          !assignedMoneyForwardIds.has(item.mfId) && isMatchingPaseliExpense(item, reference),
       )
       .toSorted((left, right) => left.mfId.localeCompare(right.mfId));
+    const matchedPayments = group.payments.slice(0, matches.length);
 
-    if (matches.length !== group.payments.length) {
-      throw new Error(`PASELI payment count verification failed for accounting month ${month}.`);
-    }
-    for (const [index, payment] of group.payments.entries()) {
+    for (const [index, payment] of matchedPayments.entries()) {
       const item = matches[index];
-      if (!item) {
-        throw new Error(`PASELI payment count verification failed for accounting month ${month}.`);
-      }
+      if (!item) continue;
       mappings.push({
         crawlersTransactionId: payment.id,
         moneyForwardTransactionId: item.mfId,
       });
+      assignedMoneyForwardIds.add(item.mfId);
     }
+
+    registrations.push(...group.payments.slice(matches.length));
   }
-  return mappings;
+
+  return { mappings, registrations };
+}
+
+export function findNewPaseliPaymentRow(
+  previousMoneyForwardIds: ReadonlySet<string>,
+  existingItems: readonly CashFlowItem[],
+  payment: Pick<PaseliTransaction, "date" | "amount">,
+  month: string,
+): string {
+  const matches = existingItems.filter(
+    (item) =>
+      !previousMoneyForwardIds.has(item.mfId) &&
+      item.type === "expense" &&
+      !item.isTransfer &&
+      item.date === payment.date &&
+      item.amount === payment.amount,
+  );
+
+  if (matches.length !== 1 || !matches[0]) {
+    throw new Error(`PASELI payment confirmation failed for accounting month ${month}.`);
+  }
+  return matches[0].mfId;
 }

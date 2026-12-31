@@ -1,10 +1,11 @@
+import { and, eq, isNull } from "drizzle-orm";
 import type { Db, DbExecutor } from "../index";
 import { schema } from "../index";
 import { now } from "../utils";
 
 export interface PaseliPaymentMapping {
   crawlersTransactionId: number;
-  moneyForwardTransactionId: string;
+  moneyForwardTransactionId: string | null;
 }
 
 export async function getPaseliPaymentMappings(db: Db): Promise<PaseliPaymentMapping[]> {
@@ -14,6 +15,7 @@ export async function getPaseliPaymentMappings(db: Db): Promise<PaseliPaymentMap
       moneyForwardTransactionId: schema.paseliPayments.moneyForwardTransactionId,
     })
     .from(schema.paseliPayments)
+    .orderBy(schema.paseliPayments.crawlersTransactionId)
     .all();
 }
 
@@ -35,4 +37,26 @@ export async function recordPaseliPaymentMappings(
     )
     .onConflictDoNothing()
     .run();
+}
+
+export async function confirmPaseliPaymentMapping(
+  db: DbExecutor,
+  crawlersTransactionId: number,
+  moneyForwardTransactionId: string,
+): Promise<void> {
+  const updated = await db
+    .update(schema.paseliPayments)
+    .set({ moneyForwardTransactionId, updatedAt: now() })
+    .where(
+      and(
+        eq(schema.paseliPayments.crawlersTransactionId, crawlersTransactionId),
+        isNull(schema.paseliPayments.moneyForwardTransactionId),
+      ),
+    )
+    .returning({ crawlersTransactionId: schema.paseliPayments.crawlersTransactionId })
+    .all();
+
+  if (updated.length !== 1) {
+    throw new Error("Could not confirm the pending PASELI payment mapping.");
+  }
 }

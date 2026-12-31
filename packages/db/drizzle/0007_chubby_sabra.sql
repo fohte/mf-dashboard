@@ -1,6 +1,6 @@
 CREATE TABLE `paseli_payments` (
 	`crawlers_transaction_id` integer PRIMARY KEY NOT NULL,
-	`money_forward_transaction_id` text NOT NULL,
+	`money_forward_transaction_id` text,
 	`created_at` text NOT NULL,
 	`updated_at` text NOT NULL
 );

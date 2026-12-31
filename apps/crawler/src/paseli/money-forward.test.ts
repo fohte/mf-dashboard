@@ -1,6 +1,10 @@
 import type { Page } from "playwright";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { selectPaseliAccountHash, submitPaseliPayment } from "./money-forward.js";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("selectPaseliAccountHash", () => {
   test("returns the only PASELI account option", () => {
@@ -9,6 +13,12 @@ describe("selectPaseliAccountHash", () => {
         { value: "0", label: "なし" },
         { value: "account-a", label: "PASELI   (1,200円)" },
       ]),
+    ).toBe("account-a");
+  });
+
+  test("matches fullwidth labels and ignores letter case", () => {
+    expect(
+      selectPaseliAccountHash([{ value: "account-a", label: "ｐａｓｅｌｉ　（1，200円）" }]),
     ).toBe("account-a");
   });
 
@@ -26,6 +36,65 @@ describe("selectPaseliAccountHash", () => {
 });
 
 describe("submitPaseliPayment", () => {
+  test("uses the URL-encoded XMLHttpRequest form contract", async () => {
+    class TestFormData {
+      private readonly values = new Map<string, string>([["form_token", "fake-token"]]);
+
+      constructor(_form: unknown) {}
+
+      set(name: string, value: string) {
+        this.values.set(name, value);
+      }
+
+      entries() {
+        return this.values.entries();
+      }
+    }
+    const form = { getAttribute: vi.fn<() => string | null>(() => "/cf/create") };
+    const document = {
+      querySelector: (selector: string) => {
+        if (selector === "form#form-user-asset-act[action='/cf/create']") return form;
+        if (selector === "meta[name='csrf-token']") return { content: "fake-csrf-token" };
+        return null;
+      },
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response("", { status: 200 }));
+    vi.stubGlobal("document", document);
+    vi.stubGlobal("FormData", TestFormData);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const evaluate = vi.fn<
+      (fn: (value: unknown) => Promise<unknown>, value: unknown) => Promise<unknown>
+    >(async (fn, value) => fn(value));
+    const page = { evaluate } as unknown as Page;
+    await submitPaseliPayment(
+      page,
+      { date: "2025-02-12", description: "Service A", amount: 120 },
+      "account-a",
+    );
+
+    const fetchCall = fetchMock.mock.calls[0];
+    if (!fetchCall) throw new Error("Money Forward fetch was not called.");
+    const [url, init] = fetchCall;
+    if (!init) throw new Error("Money Forward fetch options were not provided.");
+    const body = init.body as URLSearchParams;
+    expect(url).toBe("/cf/create");
+    expect(init.method).toBe("POST");
+    expect(init.redirect).toBe("manual");
+    expect(init.headers).toMatchObject({
+      Accept: "*/*;q=0.5, text/javascript, application/javascript",
+      "X-CSRF-Token": "fake-csrf-token",
+      "X-Requested-With": "XMLHttpRequest",
+    });
+    expect(body).toBeInstanceOf(URLSearchParams);
+    expect(body.get("form_token")).toBe("fake-token");
+    expect(body.get("user_asset_act[updated_at]")).toBe("2025/02/12");
+    expect(body.get("user_asset_act[amount]")).toBe("120");
+    expect(body.get("user_asset_act[sub_account_id_hash]")).toBe("account-a");
+    expect(body.get("user_asset_act[content]")).toBe("Service A");
+    expect(body.get("commit")).toBe("保存する");
+  });
+
   test("throws a safe error when Money Forward rejects a registration", async () => {
     const page = {
       evaluate: vi

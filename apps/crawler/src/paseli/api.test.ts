@@ -60,29 +60,47 @@ describe("crawlAndReadPaseliTransactions", () => {
     expect((transactionsUrl as URL).searchParams.get("from")).toBe("2025-01-01");
   });
 
-  test("reports cookie re-registration guidance after a failed crawl without exposing its error", async () => {
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            runId: 11,
-            status: "failure",
-            error: { message: "private service detail" },
-          }),
-          { status: 200 },
-        ),
-      );
+  test.each([
+    {
+      sourceMessage: "auth_failed: private auth detail",
+      expectedMessage: "The PASELI crawl failed. Re-register the PASELI cookie, then retry.",
+    },
+    {
+      sourceMessage: "secret_missing: private secret detail",
+      expectedMessage:
+        "The PASELI crawl failed because its cookie is not registered. Register the PASELI cookie, then retry.",
+    },
+    {
+      sourceMessage: "crawler_error: private service detail",
+      expectedMessage: "The PASELI crawl failed. Check the crawler configuration, then retry.",
+    },
+  ])(
+    "classifies crawl failure message prefix $sourceMessage",
+    async ({ sourceMessage, expectedMessage }) => {
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              runId: 11,
+              status: "failure",
+              error: { message: sourceMessage },
+            }),
+            { status: 200 },
+          ),
+        );
 
-    await expect(
-      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
-    ).rejects.toThrow(
-      /^The PASELI crawl failed\. Re-register the PASELI crawler cookie if the failure was caused by authentication\.$/,
-    );
-  });
+      const error = await crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", {
+        fetcher,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(expectedMessage);
+      expect((error as Error).message).not.toContain("private");
+    },
+  );
 
   test("rejects an invalid CRAWLERS_API_URL without requesting the API", async () => {
     const fetcher = vi.fn<typeof fetch>();

@@ -7,7 +7,9 @@ interface AccountOption {
 }
 
 export function selectPaseliAccountHash(options: readonly AccountOption[]): string {
-  const paseliOptions = options.filter((option) => /^PASELI\s*\(/u.test(option.label.trim()));
+  const paseliOptions = options.filter((option) =>
+    /^PASELI\s*\(/iu.test(option.label.normalize("NFKC").trim()),
+  );
   if (
     paseliOptions.length !== 1 ||
     !paseliOptions[0] ||
@@ -66,14 +68,20 @@ export async function submitPaseliPayment(
         formData.set("user_asset_act[sub_account_id_hash]", subAccountId);
         formData.set("user_asset_act[content]", description);
         formData.set("commit", "保存する");
+        const body = new URLSearchParams();
+        for (const [name, value] of formData.entries()) {
+          if (typeof value === "string") body.append(name, value);
+        }
 
         const response = await fetch(form.getAttribute("action") ?? "/cf/create", {
           method: "POST",
           headers: {
+            Accept: "*/*;q=0.5, text/javascript, application/javascript",
             "X-CSRF-Token": csrfToken,
             "X-Requested-With": "XMLHttpRequest",
           },
-          body: formData,
+          body,
+          redirect: "manual",
         });
         return { kind: "response", status: response.status, ok: response.ok } as const;
       },

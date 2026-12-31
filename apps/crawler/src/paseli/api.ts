@@ -58,6 +58,13 @@ function getErrorCode(body: unknown): string | null {
   return typeof error.code === "string" ? error.code : null;
 }
 
+function getCrawlFailureMessage(body: unknown): string | null {
+  if (typeof body !== "object" || body === null || !("error" in body)) return null;
+  const error = body.error;
+  if (typeof error !== "object" || error === null || !("message" in error)) return null;
+  return typeof error.message === "string" ? error.message : null;
+}
+
 function getRunId(body: unknown, conflict: boolean): string | number | null {
   if (typeof body !== "object" || body === null) return null;
   const candidate = conflict && "error" in body ? body.error : body;
@@ -189,9 +196,16 @@ async function waitForPaseliCrawl(
     }
     if (body.status === "success") return "success";
     if (body.status === "failure") {
-      throw new Error(
-        "The PASELI crawl failed. Re-register the PASELI crawler cookie if the failure was caused by authentication.",
-      );
+      const failureMessage = getCrawlFailureMessage(body);
+      if (failureMessage?.startsWith("auth_failed: ")) {
+        throw new Error("The PASELI crawl failed. Re-register the PASELI cookie, then retry.");
+      }
+      if (failureMessage?.startsWith("secret_missing: ")) {
+        throw new Error(
+          "The PASELI crawl failed because its cookie is not registered. Register the PASELI cookie, then retry.",
+        );
+      }
+      throw new Error("The PASELI crawl failed. Check the crawler configuration, then retry.");
     }
     if (body.status !== "queued" && body.status !== "running") {
       throw new Error("The crawlers API returned an unknown PASELI crawl status.");
