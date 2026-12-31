@@ -5,9 +5,15 @@ import type { Page } from "playwright";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { runHooks } from "./runner.js";
 
-const mocks = vi.hoisted(() => ({ captureExceptionOnce: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  captureExceptionOnce: vi.fn<(error: unknown) => void>(),
+}));
 
-vi.mock("../logger.js", () => ({ log: vi.fn(), info: vi.fn(), error: vi.fn() }));
+vi.mock("../logger.js", () => ({
+  log: vi.fn<(...args: unknown[]) => void>(),
+  info: vi.fn<(...args: unknown[]) => void>(),
+  error: vi.fn<(...args: unknown[]) => void>(),
+}));
 vi.mock("../observability.js", () => ({ captureExceptionOnce: mocks.captureExceptionOnce }));
 
 let hooksDir: string;
