@@ -1,5 +1,6 @@
 import { formatJstDateTimeForDisplay } from "@mf-dashboard/date-utils";
 import { getDashboardUrl } from "./dashboard-url.js";
+import { getHookErrorFirstLine } from "./hooks/error-message.js";
 import type { HookFailure } from "./hooks/types.js";
 import { log, info, error } from "./logger.js";
 import type { ScrapedData } from "./types.js";
@@ -108,7 +109,7 @@ export function buildHookFailureContent(
   timestamp: string,
 ): string {
   const title = "**⚠️ Money Forward Hook 実行エラー**";
-  const continuation = "Hook の一部が失敗しました。家計簿の取得・保存は続行しています。";
+  const continuation = "Hook の実行に失敗しました。家計簿の取得・保存は続行します。";
   const footer = `発生日時: ${timestamp}`;
   const labels = failures.map((failure) => `• ${failure.fileName}: `);
   const fixedLength = [title, continuation, "", ...labels, "", footer].join("\n").length;
@@ -116,7 +117,7 @@ export function buildHookFailureContent(
     ? Math.max(0, Math.floor((DISCORD_MAX_CONTENT_LENGTH - fixedLength) / failures.length))
     : 0;
   const details = failures.map((failure, index) => {
-    const message = failure.errorMessage || "Unknown error";
+    const message = getHookErrorFirstLine(failure.errorMessage);
     return `${labels[index]}${truncateMessage(message, errorLength)}`;
   });
 

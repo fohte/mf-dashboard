@@ -194,4 +194,27 @@ describe("sendHookFailureNotifications", () => {
     expect(captureExceptionOnce).toHaveBeenNthCalledWith(1, slackFailure);
     expect(captureExceptionOnce).toHaveBeenNthCalledWith(2, discordFailure);
   });
+
+  test.each(["Slack", "Discord"] as const)(
+    "continues sending to the other channel when %s delivery fails",
+    async (failedChannel) => {
+      const deliveryFailure = new Error(`${failedChannel} delivery failed`);
+      if (failedChannel === "Slack") {
+        vi.mocked(sendHookFailureNotification).mockRejectedValueOnce(deliveryFailure);
+      } else {
+        vi.mocked(sendDiscordHookFailureNotification).mockRejectedValueOnce(deliveryFailure);
+      }
+
+      await expect(
+        sendHookFailureNotifications([
+          { fileName: "sample-hook.ts", errorMessage: "synthetic error" },
+        ]),
+      ).resolves.toBeUndefined();
+
+      expect(sendHookFailureNotification).toHaveBeenCalledOnce();
+      expect(sendDiscordHookFailureNotification).toHaveBeenCalledOnce();
+      expect(captureExceptionOnce).toHaveBeenCalledOnce();
+      expect(captureExceptionOnce).toHaveBeenCalledWith(deliveryFailure);
+    },
+  );
 });

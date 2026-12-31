@@ -2,6 +2,7 @@ import { formatJstDateTimeForDisplay } from "@mf-dashboard/date-utils";
 import type { KnownBlock } from "@slack/web-api";
 import { WebClient } from "@slack/web-api";
 import { getDashboardUrl } from "./dashboard-url.js";
+import { getHookErrorFirstLine } from "./hooks/error-message.js";
 import type { HookFailure } from "./hooks/types.js";
 import { log, info, error } from "./logger.js";
 import type { ScrapedData } from "./types.js";
@@ -109,13 +110,13 @@ export function buildHookFailureBlocks(
       type: "section",
       text: {
         type: "plain_text",
-        text: "Hook の一部が失敗しました。家計簿の取得・保存は続行しています。",
+        text: "Hook の実行に失敗しました。家計簿の取得・保存は続行します。",
       },
     },
   ];
 
   for (const failure of failures) {
-    const message = failure.errorMessage || "Unknown error";
+    const message = getHookErrorFirstLine(failure.errorMessage);
     blocks.push({
       type: "section",
       text: {
