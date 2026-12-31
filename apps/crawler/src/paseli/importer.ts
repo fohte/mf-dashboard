@@ -23,7 +23,6 @@ import { crawlAndReadPaseliTransactions, type PaseliTransaction } from "./api.js
 import { getPaseliAccountHash, submitPaseliPayment } from "./money-forward.js";
 import {
   findNewPaseliPaymentRow,
-  planAwaitingConfirmationRecovery,
   planPaseliRegistrations,
   selectUnregisteredPaseliPayments,
 } from "./reconcile.js";
@@ -136,7 +135,7 @@ async function delayBetweenPayments(): Promise<void> {
 
 function awaitingConfirmationError(month: string, paymentIds: readonly number[]): Error {
   return new Error(
-    `A PASELI payment is awaiting confirmation for Money Forward accounting month ${month} (crawlers transaction IDs: ${paymentIds.join(", ")}). Make sure an expense with the same date, amount, and content is present, then retry.`,
+    `A PASELI payment is awaiting confirmation for Money Forward accounting month ${month} (crawlers transaction IDs: ${paymentIds.join(", ")}). Make sure a Money Forward expense matches this PASELI payment's date, amount, and content, then retry. If a same-date, same-amount expense is this payment with edited content, edit it to match; otherwise add a matching expense.`,
   );
 }
 
@@ -149,7 +148,7 @@ function buildPeriodPlans(
     const awaitingConfirmationInPeriod = period.payments.filter((payment) =>
       awaitingConfirmationIds.has(payment.id),
     );
-    const recoveryPlan = planAwaitingConfirmationRecovery(
+    const recoveryPlan = planPaseliRegistrations(
       awaitingConfirmationInPeriod,
       period.items,
       confirmedMoneyForwardIds,
@@ -165,7 +164,7 @@ function buildPeriodPlans(
     return {
       period,
       recoveredMappings: recoveryPlan.mappings,
-      unresolvedAwaitingConfirmation: recoveryPlan.unresolved,
+      unresolvedAwaitingConfirmation: recoveryPlan.registrations,
       plan: planPaseliRegistrations(newInPeriod, period.items, usedMoneyForwardIds),
     };
   });
@@ -254,11 +253,9 @@ async function importIntoMoneyForward(
       confirmedMoneyForwardIds,
     );
 
-    const refetchedMonths = new Set<string>();
     for (const { period, recoveredMappings } of periodPlans) {
       if (recoveredMappings.length > 0) {
         await registerCashFlowRefetchMonth(db, period.month);
-        refetchedMonths.add(period.month);
       }
       for (const mapping of recoveredMappings) {
         await confirmPaseliPaymentMapping(
@@ -294,7 +291,6 @@ async function importIntoMoneyForward(
     if (registrationMonths.length > 0) {
       paseliAccountHash = await getPaseliAccountHash(page);
       for (const month of registrationMonths) {
-        if (refetchedMonths.has(month)) continue;
         await registerCashFlowRefetchMonth(db, month);
       }
     }

@@ -12,11 +12,6 @@ export interface PaseliRegistrationPlan {
   registrations: PaseliTransaction[];
 }
 
-export interface AwaitingConfirmationRecoveryPlan {
-  mappings: ConfirmedPaseliPaymentMapping[];
-  unresolved: PaseliTransaction[];
-}
-
 interface ConfirmedPaseliPaymentMapping extends PaseliPaymentMapping {
   moneyForwardTransactionId: string;
 }
@@ -124,15 +119,6 @@ export function planPaseliRegistrations(
   }
 
   return { mappings, registrations };
-}
-
-export function planAwaitingConfirmationRecovery(
-  payments: readonly PaseliTransaction[],
-  existingItems: readonly CashFlowItem[],
-  recordedMoneyForwardIds: ReadonlySet<string>,
-): AwaitingConfirmationRecoveryPlan {
-  const exactPlan = planPaseliRegistrations(payments, existingItems, recordedMoneyForwardIds);
-  return { mappings: exactPlan.mappings, unresolved: exactPlan.registrations };
 }
 
 export function findNewPaseliPaymentRow(

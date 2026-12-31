@@ -6,7 +6,6 @@ import {
   groupPaseliPayments,
   isMatchingPaseliExpense,
   normalizePaseliDescription,
-  planAwaitingConfirmationRecovery,
   planPaseliRegistrations,
   selectUnregisteredPaseliPayments,
 } from "./reconcile.js";
@@ -173,19 +172,19 @@ describe("PASELI payment reconciliation", () => {
     ).toBe("mf-new");
   });
 
-  test("does not recover a pending payment when only its date and amount match", () => {
-    const result = planAwaitingConfirmationRecovery(
+  test("keeps a pending payment unresolved when only its date and amount match", () => {
+    const result = planPaseliRegistrations(
       [payment(1)],
       [cashFlowItem("mf-edited", { description: "Changed text" })],
       new Set(),
     );
 
     expect(result.mappings).toEqual([]);
-    expect(result.unresolved.map(({ id }) => id)).toEqual([1]);
+    expect(result.registrations.map(({ id }) => id)).toEqual([1]);
   });
 
   test("does not guess when several unmatched rows share the pending date and amount", () => {
-    const result = planAwaitingConfirmationRecovery(
+    const result = planPaseliRegistrations(
       [payment(1)],
       [
         cashFlowItem("mf-a", { description: "Edited A" }),
@@ -195,7 +194,7 @@ describe("PASELI payment reconciliation", () => {
     );
 
     expect(result.mappings).toEqual([]);
-    expect(result.unresolved.map(({ id }) => id)).toEqual([1]);
+    expect(result.registrations.map(({ id }) => id)).toEqual([1]);
   });
 
   test("fails verification unless exactly one new matching expense exists", () => {
