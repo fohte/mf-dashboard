@@ -15,6 +15,7 @@ import {
   findExistingTransactionMfIds,
   getOldestCashFlowRefetchMonth,
   registerCashFlowRefetchMonth,
+  getPaseliChargeCandidateRows,
 } from "./transactions";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
@@ -58,6 +59,54 @@ describe("registerCashFlowRefetchMonth", () => {
     await registerCashFlowRefetchMonth(db, "2024-12");
 
     await expect(getOldestCashFlowRefetchMonth(db, "2025-01")).resolves.toBeNull();
+  });
+});
+
+describe("getPaseliChargeCandidateRows", () => {
+  test("returns transactions from the requested date with their source account", async () => {
+    const account = await db
+      .insert(schema.accounts)
+      .values({
+        mfId: "account-a",
+        name: "Card A",
+        type: "automatic",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      })
+      .returning()
+      .get();
+    const timestamp = new Date().toISOString();
+    await db
+      .insert(schema.transactions)
+      .values([
+        {
+          mfId: "transaction-before-range",
+          date: "2025-01-31",
+          accountId: account.id,
+          amount: 100,
+          type: "expense",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+        {
+          mfId: "transaction-in-range",
+          date: "2025-02-01",
+          accountId: account.id,
+          amount: 100,
+          type: "expense",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        },
+      ])
+      .run();
+
+    await expect(getPaseliChargeCandidateRows(db, "2025-02-01")).resolves.toEqual([
+      expect.objectContaining({
+        mfId: "transaction-in-range",
+        accountName: "Card A",
+        date: "2025-02-01",
+      }),
+    ]);
   });
 });
 

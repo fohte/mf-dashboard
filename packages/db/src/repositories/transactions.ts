@@ -18,6 +18,41 @@ export interface TransactionPeriodReplacement {
   month: string;
 }
 
+export interface PaseliChargeCandidateRow {
+  mfId: string;
+  date: string;
+  description: string | null;
+  type: string;
+  isTransfer: boolean;
+  isExcludedFromCalculation: boolean;
+  accountId: number | null;
+  accountName: string | null;
+  transferTargetAccountId: number | null;
+}
+
+export async function getPaseliChargeCandidateRows(
+  db: Db,
+  fromDate: string,
+): Promise<PaseliChargeCandidateRow[]> {
+  const rows = await db
+    .select({
+      mfId: schema.transactions.mfId,
+      date: schema.transactions.date,
+      description: schema.transactions.description,
+      type: schema.transactions.type,
+      isTransfer: schema.transactions.isTransfer,
+      isExcludedFromCalculation: schema.transactions.isExcludedFromCalculation,
+      accountId: schema.transactions.accountId,
+      accountName: schema.accounts.name,
+      transferTargetAccountId: schema.transactions.transferTargetAccountId,
+    })
+    .from(schema.transactions)
+    .leftJoin(schema.accounts, eq(schema.accounts.id, schema.transactions.accountId))
+    .where(gte(schema.transactions.date, fromDate))
+    .all();
+  return rows;
+}
+
 export async function saveTransaction(
   db: DbExecutor,
   item: CashFlowItem,

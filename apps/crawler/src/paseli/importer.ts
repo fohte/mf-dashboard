@@ -5,7 +5,11 @@ import {
   getPaseliPaymentMappings,
   recordPaseliPaymentMappings,
 } from "@mf-dashboard/db/repository/paseli-payments";
-import { registerCashFlowRefetchMonth } from "@mf-dashboard/db/repository/transactions";
+import {
+  getPaseliChargeCandidateRows,
+  registerCashFlowRefetchMonth,
+  type PaseliChargeCandidateRow,
+} from "@mf-dashboard/db/repository/transactions";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Page } from "playwright";
@@ -20,12 +24,22 @@ import {
 } from "../scrapers/cash-flow-history.js";
 import { createGroupScope, NO_GROUP_ID, switchGroup } from "../scrapers/group.js";
 import { crawlAndReadPaseliTransactions, type PaseliTransaction } from "./api.js";
-import { getPaseliAccountHash, submitPaseliPayment } from "./money-forward.js";
+import {
+  getPaseliAccountHash,
+  getPaseliTransferAccountHash,
+  isPaseliTransferTarget,
+  openPaseliTransferEditor,
+  readPaseliChargeRowState,
+  submitPaseliTransferTarget,
+  submitPaseliPayment,
+  switchPaseliChargeToTransfer,
+} from "./money-forward.js";
 import {
   findNewPaseliPaymentRow,
   planPaseliRegistrations,
   selectUnregisteredPaseliPayments,
 } from "./reconcile.js";
+import { getPaseliChargeAction, selectPaseliChargeCandidates } from "./transfer.js";
 
 interface PeriodPayments extends CashFlowPeriod {
   payments: PaseliTransaction[];
@@ -133,9 +147,9 @@ async function delayBetweenPayments(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 1000));
 }
 
-function awaitingConfirmationError(month: string, paymentIds: readonly number[]): Error {
+function awaitingConfirmationError(month: string, paymentCount: number): Error {
   return new Error(
-    `A PASELI payment is awaiting confirmation for Money Forward accounting month ${month} (crawlers transaction IDs: ${paymentIds.join(", ")}). Check whether this payment is already recorded in Money Forward. If it was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.`,
+    `${paymentCount} PASELI payment(s) are awaiting confirmation for Money Forward accounting month ${month}. Check whether the payments are already recorded in Money Forward. If a payment was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.`,
   );
 }
 
@@ -271,7 +285,7 @@ async function importIntoMoneyForward(
     if (unresolved) {
       throw awaitingConfirmationError(
         unresolved.period.month,
-        unresolved.unresolvedAwaitingConfirmation.map(({ id }) => id),
+        unresolved.unresolvedAwaitingConfirmation.length,
       );
     }
 
@@ -332,6 +346,181 @@ async function importIntoMoneyForward(
   }
 }
 
+interface PaseliChargePeriod extends CashFlowPeriod {
+  candidates: PaseliChargeCandidateRow[];
+}
+
+async function locatePaseliChargePeriods(
+  page: Page,
+  candidates: readonly PaseliChargeCandidateRow[],
+  oldestDate: string,
+): Promise<PaseliChargePeriod[]> {
+  let period = await openCurrentCashFlowPage(page);
+  const unmatched = new Set(candidates.map((candidate) => candidate.mfId));
+  const periods: PaseliChargePeriod[] = [];
+
+  while (period.periodEnd >= oldestDate) {
+    const inPeriod = candidates.filter(
+      (candidate) =>
+        unmatched.has(candidate.mfId) &&
+        candidate.date >= period.periodStart &&
+        candidate.date <= period.periodEnd,
+    );
+    if (inPeriod.length > 0) {
+      periods.push({ ...period, candidates: inPeriod });
+      for (const candidate of inPeriod) unmatched.delete(candidate.mfId);
+    }
+    if (unmatched.size === 0) break;
+    const previous = await moveCashFlowPeriod(page, "previous");
+    if (!previous) break;
+    period = previous;
+  }
+
+  if (unmatched.size > 0) {
+    throw new Error("Could not map PASELI charge candidates to available accounting months.");
+  }
+  return periods;
+}
+
+function candidateActionCounts(
+  period: PaseliChargePeriod,
+  states: ReadonlyMap<string, Awaited<ReturnType<typeof readPaseliChargeRowState>>>,
+): { refresh: boolean } {
+  let refresh = false;
+  for (const candidate of period.candidates) {
+    const state = states.get(candidate.mfId);
+    if (!state || !state.found) {
+      refresh = true;
+      continue;
+    }
+    const action = getPaseliChargeAction(state);
+    if (action === "switch-and-set-target" || action === "set-target" || action === "already-set") {
+      refresh = true;
+    }
+  }
+  return { refresh };
+}
+
+async function importPaseliCharges(
+  page: Page,
+  transactions: readonly PaseliTransaction[],
+  historyRange: Pick<ReturnType<typeof getPaseliHistoryRange>, "from">,
+): Promise<void> {
+  if (transactions.length === 0) return;
+  const oldestHistoryDate = transactions.reduce(
+    (oldest, transaction) => (transaction.date < oldest ? transaction.date : oldest),
+    transactions[0]!.date,
+  );
+  const db = getDb();
+  const rows = await getPaseliChargeCandidateRows(db, historyRange.from);
+  const candidates = selectPaseliChargeCandidates(rows, historyRange.from, oldestHistoryDate);
+  if (candidates.length === 0) return;
+
+  const groupScope = await createGroupScope(page);
+  if (!groupScope.originalGroup) {
+    throw new Error("Could not read the original Money Forward group selection.");
+  }
+
+  try {
+    await switchGroup(page, NO_GROUP_ID);
+    const periods = await locatePaseliChargePeriods(page, candidates, oldestHistoryDate);
+    const statesByPeriod = new Map<
+      PaseliChargePeriod,
+      Map<string, Awaited<ReturnType<typeof readPaseliChargeRowState>>>
+    >();
+    for (const period of periods) {
+      await moveToAccountingPeriod(page, period);
+      const states = new Map<string, Awaited<ReturnType<typeof readPaseliChargeRowState>>>();
+      for (const candidate of period.candidates) {
+        states.set(candidate.mfId, await readPaseliChargeRowState(page, candidate.mfId));
+      }
+      statesByPeriod.set(period, states);
+      const counts = candidateActionCounts(period, states);
+      if (counts.refresh) await registerCashFlowRefetchMonth(db, period.month);
+    }
+
+    const needsDestination = periods.some((period) =>
+      period.candidates.some((candidate) => {
+        const state = statesByPeriod.get(period)?.get(candidate.mfId);
+        const action = state ? getPaseliChargeAction(state) : "skip";
+        return action === "set-target";
+      }),
+    );
+    if (needsDestination) {
+      const period = periods.find((candidatePeriod) =>
+        candidatePeriod.candidates.some((candidate) => {
+          const state = statesByPeriod.get(candidatePeriod)?.get(candidate.mfId);
+          return state !== undefined && getPaseliChargeAction(state) === "set-target";
+        }),
+      );
+      const candidate = period?.candidates.find((row) => {
+        const state = statesByPeriod.get(period)?.get(row.mfId);
+        return state !== undefined && getPaseliChargeAction(state) === "set-target";
+      });
+      if (!period || !candidate)
+        throw new Error("Could not inspect a PASELI transfer destination.");
+      await moveToAccountingPeriod(page, period);
+      await openPaseliTransferEditor(page, candidate.mfId);
+      await getPaseliTransferAccountHash(page);
+      await reloadAccountingMonth(page, period);
+    }
+
+    let changedCandidates = 0;
+    let paseliTargetAccountHash: string | null = null;
+    for (const period of periods) {
+      await moveToAccountingPeriod(page, period);
+      for (const candidate of period.candidates) {
+        const state = await readPaseliChargeRowState(page, candidate.mfId);
+        const action = getPaseliChargeAction(state);
+        if (action !== "switch-and-set-target" && action !== "set-target") continue;
+        if (changedCandidates > 0) await delayBetweenPayments();
+
+        if (action === "switch-and-set-target") {
+          await switchPaseliChargeToTransfer(page, candidate.mfId);
+          await reloadAccountingMonth(page, period);
+          const updatedState = await readPaseliChargeRowState(page, candidate.mfId);
+          if (!updatedState.found || !updatedState.isTransfer || updatedState.hasTransferTarget) {
+            throw new Error(
+              "Money Forward did not switch a PASELI charge to an unresolved transfer.",
+            );
+          }
+        }
+
+        await openPaseliTransferEditor(page, candidate.mfId);
+        paseliTargetAccountHash ??= await getPaseliTransferAccountHash(page);
+        await submitPaseliTransferTarget(page, paseliTargetAccountHash);
+        changedCandidates += 1;
+        await reloadAccountingMonth(page, period);
+        const verifiedState = await readPaseliChargeRowState(page, candidate.mfId);
+        if (
+          !verifiedState.found ||
+          !verifiedState.isTransfer ||
+          !verifiedState.hasTransferTarget ||
+          !(await isPaseliTransferTarget(page, candidate.mfId))
+        ) {
+          throw new Error("Money Forward did not save the PASELI transfer destination.");
+        }
+      }
+    }
+    info(`Processed ${changedCandidates} PASELI charge transfer(s).`);
+  } catch (error) {
+    try {
+      await groupScope[Symbol.asyncDispose]();
+    } catch {
+      warn(
+        "Could not restore the original Money Forward group selection after PASELI charge transfer failed.",
+      );
+    }
+    throw error;
+  }
+
+  try {
+    await groupScope[Symbol.asyncDispose]();
+  } catch {
+    throw new Error("Could not restore the original Money Forward group selection.");
+  }
+}
+
 export async function runPaseliPaymentImport(
   page: Page,
   apiUrl: string | null | undefined = process.env.CRAWLERS_API_URL,
@@ -346,4 +535,5 @@ export async function runPaseliPaymentImport(
     return;
   }
   await importIntoMoneyForward(page, crawlResult.transactions, historyRange);
+  await importPaseliCharges(page, crawlResult.transactions, historyRange);
 }
