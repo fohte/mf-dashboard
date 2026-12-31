@@ -1,7 +1,8 @@
 import type { Page } from "playwright";
 import type { PaseliTransaction } from "./api.js";
+import { containsPaseli, type PaseliChargeRowState } from "./transfer.js";
 
-interface AccountOption {
+export interface AccountOption {
   value: string;
   label: string;
 }
@@ -107,21 +108,10 @@ export async function submitPaseliPayment(
   }
 }
 
-function isPaseliAccountLabel(label: string): boolean {
-  return label.normalize("NFKC").toLowerCase().includes("paseli");
-}
-
 export async function readPaseliChargeRowState(
   page: Page,
   mfId: string,
-): Promise<{
-  found: boolean;
-  isManual: boolean;
-  isExcluded: boolean;
-  isTransfer: boolean;
-  hasTransferTarget: boolean;
-  canSwitchToTransfer: boolean;
-}> {
+): Promise<PaseliChargeRowState> {
   try {
     return await page.evaluate((id) => {
       const row = document.querySelector<HTMLElement>(`#js-transaction-${CSS.escape(id)}`);
@@ -155,7 +145,13 @@ export async function switchPaseliChargeToTransfer(page: Page, mfId: string): Pr
   try {
     const row = page.locator(`#js-transaction-${mfId}`);
     await row.locator(".js-switch-transfer").click();
-    await page.locator(`.js-transfer-switch-dialog-btn-proceed[href$='&id=${mfId}']`).click();
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (candidate) => candidate.url().includes("/cf/") && candidate.request().method() === "PUT",
+      ),
+      page.locator(`.js-transfer-switch-dialog-btn-proceed[href$='&id=${mfId}']`).click(),
+    ]);
+    if (!response.ok()) throw new Error("transfer type request failed");
   } catch {
     throw new Error("Could not change a PASELI charge to a transfer.");
   }
@@ -189,9 +185,8 @@ async function readTransferAccountOptions(page: Page): Promise<AccountOption[]> 
   }
 }
 
-export async function getPaseliTransferAccountHash(page: Page): Promise<string> {
-  const options = await readTransferAccountOptions(page);
-  const paseliOptions = options.filter((option) => isPaseliAccountLabel(option.label));
+export function selectPaseliTransferAccountHash(options: readonly AccountOption[]): string {
+  const paseliOptions = options.filter((option) => containsPaseli(option.label));
   if (
     paseliOptions.length !== 1 ||
     !paseliOptions[0] ||
@@ -203,16 +198,29 @@ export async function getPaseliTransferAccountHash(page: Page): Promise<string> 
   return paseliOptions[0].value;
 }
 
+export async function getPaseliTransferAccountHash(page: Page): Promise<string> {
+  return selectPaseliTransferAccountHash(await readTransferAccountOptions(page));
+}
+
 export async function submitPaseliTransferTarget(page: Page, accountHash: string): Promise<void> {
   try {
-    const transferOptionsResponse = page.waitForResponse(
-      (response) =>
-        response.url().includes("/cf/fetch_transfer") && response.request().method() === "POST",
-    );
-    await page.locator("#user_asset_act_partner_account_id_hash").selectOption(accountHash);
-    const response = await transferOptionsResponse;
-    if (!response.ok()) throw new Error("transfer options request failed");
-    await page.locator("#submit-button_type").click();
+    const [optionsResponse] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().includes("/cf/fetch_transfer") && response.request().method() === "POST",
+      ),
+      page.locator("#user_asset_act_partner_account_id_hash").selectOption(accountHash),
+    ]);
+    if (!optionsResponse.ok()) throw new Error("transfer options request failed");
+
+    const [saveResponse] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().includes("/cf/update") && response.request().method() === "POST",
+      ),
+      page.locator("#submit-button_type").click(),
+    ]);
+    if (!saveResponse.ok()) throw new Error("transfer destination request failed");
   } catch {
     throw new Error("Could not save the Money Forward transfer destination.");
   }

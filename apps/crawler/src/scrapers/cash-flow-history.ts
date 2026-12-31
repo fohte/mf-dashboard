@@ -444,6 +444,8 @@ export async function parseDetailRow(
 
   const type = await detectTransactionType(cells.nth(DETAIL_COLUMNS.AMOUNT), categoryText);
   const isTransfer = type === "transfer";
+  const markerCount = isTransfer ? await row.locator(`#change_act_type_${mfId}`).count?.() : 0;
+  const hasUnresolvedTransferTarget = (markerCount ?? 0) > 0;
 
   let accountName: string | undefined;
   let transferTarget: string | undefined;
@@ -453,7 +455,12 @@ export async function parseDetailRow(
     // 上段が振替相手先（送金元/送金先）
     accountName = accountTo || undefined;
     transferTarget = accountFrom || undefined;
-  } else if (isTransfer && accountFrom && !accountFrom.includes("口座")) {
+  } else if (
+    isTransfer &&
+    !hasUnresolvedTransferTarget &&
+    accountFrom &&
+    !accountFrom.includes("口座")
+  ) {
     transferTarget = accountFrom;
   } else if (accountFrom) {
     accountName = accountFrom;

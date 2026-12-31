@@ -11,6 +11,10 @@ export interface PaseliChargeRowState {
 
 export type PaseliChargeAction = "skip" | "switch-and-set-target" | "set-target" | "already-set";
 
+export function containsPaseli(text: string): boolean {
+  return text.normalize("NFKC").toLowerCase().includes("paseli");
+}
+
 export function selectPaseliChargeCandidates(
   rows: readonly PaseliChargeCandidateRow[],
   fromDate: string,
@@ -18,10 +22,7 @@ export function selectPaseliChargeCandidates(
 ): PaseliChargeCandidateRow[] {
   const oldestDate = fromDate > oldestHistoryDate ? fromDate : oldestHistoryDate;
   return rows.filter((row) => {
-    if (
-      row.date < oldestDate ||
-      !row.description?.normalize("NFKC").toLowerCase().includes("paseli")
-    ) {
+    if (row.date < oldestDate || !row.description || !containsPaseli(row.description)) {
       return false;
     }
 
@@ -32,7 +33,7 @@ export function selectPaseliChargeCandidates(
       !row.isExcludedFromCalculation &&
       row.accountId !== null &&
       row.accountName !== null &&
-      !row.accountName.normalize("NFKC").toLowerCase().includes("paseli")
+      !containsPaseli(row.accountName)
     );
   });
 }

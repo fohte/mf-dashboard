@@ -1,6 +1,11 @@
 import type { Page } from "playwright";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { selectPaseliAccountHash, submitPaseliPayment } from "./money-forward.js";
+import {
+  selectPaseliAccountHash,
+  selectPaseliTransferAccountHash,
+  submitPaseliTransferTarget,
+  submitPaseliPayment,
+} from "./money-forward.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -32,6 +37,61 @@ describe("selectPaseliAccountHash", () => {
         { value: "account-b", label: "PASELI (2,400円)" },
       ]),
     ).toThrow("Exactly one PASELI account must be available as a spending source.");
+  });
+});
+
+describe("selectPaseliTransferAccountHash", () => {
+  test("returns the only normalized PASELI transfer destination", () => {
+    expect(
+      selectPaseliTransferAccountHash([
+        { value: "0", label: "None" },
+        { value: "account-a", label: "ｐａｓｅｌｉ Wallet" },
+      ]),
+    ).toBe("account-a");
+  });
+
+  test("fails when the destination is missing, ambiguous, or has no usable value", () => {
+    const expected = "Exactly one PASELI transfer destination must be available.";
+    expect(() => selectPaseliTransferAccountHash([{ value: "0", label: "None" }])).toThrow(
+      expected,
+    );
+    expect(() =>
+      selectPaseliTransferAccountHash([
+        { value: "account-a", label: "PASELI Wallet A" },
+        { value: "account-b", label: "PASELI Wallet B" },
+      ]),
+    ).toThrow(expected);
+    expect(() => selectPaseliTransferAccountHash([{ value: "", label: "PASELI Wallet" }])).toThrow(
+      expected,
+    );
+    expect(() => selectPaseliTransferAccountHash([{ value: "0", label: "PASELI Wallet" }])).toThrow(
+      expected,
+    );
+  });
+});
+
+describe("submitPaseliTransferTarget", () => {
+  test("waits for transfer options and destination save responses", async () => {
+    const events: string[] = [];
+    const page = {
+      waitForResponse: vi.fn(async () => ({ ok: () => true })),
+      locator: vi.fn((selector: string) => ({
+        selectOption: async () => {
+          events.push(`select:${selector}`);
+        },
+        click: async () => {
+          events.push(`click:${selector}`);
+        },
+      })),
+    } as unknown as Page;
+
+    await submitPaseliTransferTarget(page, "account-a");
+
+    expect(page.waitForResponse).toHaveBeenCalledTimes(2);
+    expect(events).toEqual([
+      "select:#user_asset_act_partner_account_id_hash",
+      "click:#submit-button_type",
+    ]);
   });
 });
 

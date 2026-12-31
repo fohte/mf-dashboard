@@ -22,7 +22,7 @@ describe("selectPaseliChargeCandidates", () => {
     const candidates = selectPaseliChargeCandidates(
       [
         row(),
-        row({ mfId: "mf-b", type: "transfer", isTransfer: true, accountId: null }),
+        row({ mfId: "mf-b", type: "transfer", isTransfer: true }),
         row({ mfId: "mf-c", type: "transfer", isTransfer: true, transferTargetAccountId: 2 }),
         row({ mfId: "mf-d", type: "expense", isExcludedFromCalculation: true }),
         row({ mfId: "mf-e", accountId: null }),

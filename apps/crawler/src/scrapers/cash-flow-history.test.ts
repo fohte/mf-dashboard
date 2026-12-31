@@ -395,6 +395,50 @@ describe("scrapeCashFlowHistory", () => {
 });
 
 describe("parseDetailRow", () => {
+  test("振替先未設定の行では振替元を振替先として保存しない", async () => {
+    const missingElement = { count: vi.fn<() => Promise<number>>().mockResolvedValue(0) };
+    const accountCell = {
+      locator: vi
+        .fn<(selector: string) => Locator>()
+        .mockReturnValue(missingElement as unknown as Locator),
+      textContent: vi.fn<Locator["textContent"]>().mockResolvedValue("Card A"),
+    } as unknown as Locator;
+    const values = new Map([
+      [1, "03/12"],
+      [2, "PASELI Charge"],
+      [3, "-120"],
+      [5, ""],
+      [6, ""],
+    ]);
+    const cells = {
+      nth: vi.fn<(index: number) => Locator>((index) => {
+        if (index === 4) return accountCell;
+        return {
+          textContent: vi.fn<Locator["textContent"]>().mockResolvedValue(values.get(index) ?? ""),
+        } as unknown as Locator;
+      }),
+    } as unknown as Locator;
+    const unresolvedMarker = {
+      count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
+    } as unknown as Locator;
+    const row = {
+      getAttribute: vi
+        .fn<Locator["getAttribute"]>()
+        .mockImplementation(async (name) =>
+          name === "id" ? "js-transaction-row-a" : name === "class" ? "" : null,
+        ),
+      locator: vi
+        .fn<(selector: string) => Locator>()
+        .mockImplementation((selector) => (selector === "td" ? cells : unresolvedMarker)),
+    } as unknown as Locator;
+
+    await expect(parseDetailRow(row, 2026)).resolves.toMatchObject({
+      type: "transfer",
+      accountName: "Card A",
+      transferTarget: undefined,
+    });
+  });
+
   test("正常に取得した空の内容欄を保持する", async () => {
     const missingChild = {
       count: vi.fn<() => Promise<number>>().mockResolvedValue(0),

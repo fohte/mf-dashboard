@@ -134,6 +134,11 @@ const unresolvedChargeState = {
   hasTransferTarget: false,
   canSwitchToTransfer: false,
 };
+const switchableChargeState = {
+  ...unresolvedChargeState,
+  isTransfer: false,
+  canSwitchToTransfer: true,
+};
 
 function cashFlowItem(
   mfId: string,
@@ -335,24 +340,81 @@ describe("runPaseliPaymentImport", () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
+  test("switches a charge, sets its transfer target, and queues its accounting month", async () => {
+    const candidate = chargeCandidate({
+      type: "expense",
+      isTransfer: false,
+    });
+    const states = new Map([[candidate.mfId, switchableChargeState]]);
+    let activeTransferId = "";
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
+    mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) => {
+      return states.get(mfId as string);
+    });
+    mocks.switchPaseliChargeToTransfer.mockImplementation(async (_page, mfId) => {
+      states.set(mfId as string, unresolvedChargeState);
+    });
+    mocks.openPaseliTransferEditor.mockImplementation(async (_page, mfId) => {
+      activeTransferId = mfId as string;
+    });
+    mocks.submitPaseliTransferTarget.mockImplementation(async () => {
+      states.set(activeTransferId, { ...unresolvedChargeState, hasTransferTarget: true });
+    });
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(mocks.registerCashFlowRefetchMonth).toHaveBeenCalledWith({}, "2025-03");
+    expect(mocks.switchPaseliChargeToTransfer).toHaveBeenCalledOnce();
+    expect(mocks.submitPaseliTransferTarget).toHaveBeenCalledOnce();
+    expect(mocks.isPaseliTransferTarget).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test("does not set a destination or continue after the type switch fails verification", async () => {
+    const first = chargeCandidate({ type: "expense", isTransfer: false });
+    const second = chargeCandidate({ mfId: "mf-charge-b", type: "expense", isTransfer: false });
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([first, second]);
+    mocks.readPaseliChargeRowState.mockResolvedValue(switchableChargeState);
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Money Forward did not switch a PASELI charge to an unresolved transfer.",
+    );
+
+    expect(mocks.switchPaseliChargeToTransfer).toHaveBeenCalledOnce();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
   test("stops after a transfer destination fails verification", async () => {
     const first = chargeCandidate();
     const second = chargeCandidate({ mfId: "mf-charge-b" });
     const resolvedState = { ...unresolvedChargeState, hasTransferTarget: true };
-    let firstReadCount = 0;
-    let secondReadCount = 0;
+    const states = new Map([
+      [first.mfId, unresolvedChargeState],
+      [second.mfId, unresolvedChargeState],
+    ]);
+    let activeTransferId = "";
     mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
       status: "ready",
       transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
     });
     mocks.getPaseliChargeCandidateRows.mockResolvedValue([first, second]);
     mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) => {
-      if (mfId === first.mfId) {
-        firstReadCount += 1;
-        return firstReadCount >= 3 ? resolvedState : unresolvedChargeState;
-      }
-      secondReadCount += 1;
-      return unresolvedChargeState;
+      return states.get(mfId as string);
+    });
+    mocks.openPaseliTransferEditor.mockImplementation(async (_page, mfId) => {
+      activeTransferId = mfId as string;
+    });
+    mocks.submitPaseliTransferTarget.mockImplementation(async () => {
+      states.set(activeTransferId, resolvedState);
     });
     mocks.isPaseliTransferTarget.mockResolvedValue(false);
 
@@ -362,7 +424,10 @@ describe("runPaseliPaymentImport", () => {
 
     expect(mocks.registerCashFlowRefetchMonth).toHaveBeenCalledWith({}, "2025-03");
     expect(mocks.submitPaseliTransferTarget).toHaveBeenCalledOnce();
-    expect(secondReadCount).toBe(1);
+    expect(mocks.openPaseliTransferEditor.mock.calls.map(([, mfId]) => mfId)).toEqual([
+      first.mfId,
+      first.mfId,
+    ]);
     expect(dispose).toHaveBeenCalledOnce();
   });
 

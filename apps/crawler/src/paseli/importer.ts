@@ -39,7 +39,11 @@ import {
   planPaseliRegistrations,
   selectUnregisteredPaseliPayments,
 } from "./reconcile.js";
-import { getPaseliChargeAction, selectPaseliChargeCandidates } from "./transfer.js";
+import {
+  getPaseliChargeAction,
+  selectPaseliChargeCandidates,
+  type PaseliChargeRowState,
+} from "./transfer.js";
 
 interface PeriodPayments extends CashFlowPeriod {
   payments: PaseliTransaction[];
@@ -104,9 +108,13 @@ async function readPeriodItems(page: Page, period: CashFlowPeriod): Promise<Cash
   return summary.items;
 }
 
-async function reloadAccountingMonth(page: Page, period: CashFlowPeriod): Promise<CashFlowItem[]> {
+async function reloadAccountingMonthView(page: Page, period: CashFlowPeriod): Promise<void> {
   const currentPeriod = await openCurrentCashFlowPage(page);
   await moveToAccountingPeriod(page, period, currentPeriod);
+}
+
+async function reloadAccountingMonth(page: Page, period: CashFlowPeriod): Promise<CashFlowItem[]> {
+  await reloadAccountingMonthView(page, period);
   return readPeriodItems(page, period);
 }
 
@@ -215,6 +223,35 @@ async function submitAndConfirmPayment(
   return refreshedItems;
 }
 
+async function withNoGroup<T>(page: Page, operation: string, run: () => Promise<T>): Promise<T> {
+  const groupScope = await createGroupScope(page);
+  if (!groupScope.originalGroup) {
+    throw new Error("Could not read the original Money Forward group selection.");
+  }
+
+  let result: T;
+  try {
+    await switchGroup(page, NO_GROUP_ID);
+    result = await run();
+  } catch (error) {
+    try {
+      await groupScope[Symbol.asyncDispose]();
+    } catch {
+      warn(
+        `Could not restore the original Money Forward group selection after ${operation} failed.`,
+      );
+    }
+    throw error;
+  }
+
+  try {
+    await groupScope[Symbol.asyncDispose]();
+  } catch {
+    throw new Error("Could not restore the original Money Forward group selection.");
+  }
+  return result;
+}
+
 async function importIntoMoneyForward(
   page: Page,
   transactions: readonly PaseliTransaction[],
@@ -250,13 +287,7 @@ async function importIntoMoneyForward(
   if (paymentsToInspect.length === 0) return;
 
   info(`Reconciling ${paymentsToInspect.length} PASELI payment(s).`);
-  const groupScope = await createGroupScope(page);
-  if (!groupScope.originalGroup) {
-    throw new Error("Could not read the original Money Forward group selection.");
-  }
-
-  try {
-    await switchGroup(page, NO_GROUP_ID);
+  await withNoGroup(page, "PASELI import", async () => {
     const periodPayments = await locatePaymentPeriods(page, paymentsToInspect, historyRange);
     const awaitingConfirmationIds = new Set(
       awaitingConfirmationPayments.map((payment) => payment.id),
@@ -328,26 +359,12 @@ async function importIntoMoneyForward(
         hasSubmittedPayment = true;
       }
     }
-  } catch (error) {
-    try {
-      await groupScope[Symbol.asyncDispose]();
-    } catch {
-      warn(
-        "Could not restore the original Money Forward group selection after PASELI import failed.",
-      );
-    }
-    throw error;
-  }
-
-  try {
-    await groupScope[Symbol.asyncDispose]();
-  } catch {
-    throw new Error("Could not restore the original Money Forward group selection.");
-  }
+  });
 }
 
 interface PaseliChargePeriod extends CashFlowPeriod {
   candidates: PaseliChargeCandidateRow[];
+  states: Map<string, PaseliChargeRowState>;
 }
 
 async function locatePaseliChargePeriods(
@@ -367,7 +384,11 @@ async function locatePaseliChargePeriods(
         candidate.date <= period.periodEnd,
     );
     if (inPeriod.length > 0) {
-      periods.push({ ...period, candidates: inPeriod });
+      const states = new Map<string, PaseliChargeRowState>();
+      for (const candidate of inPeriod) {
+        states.set(candidate.mfId, await readPaseliChargeRowState(page, candidate.mfId));
+      }
+      periods.push({ ...period, candidates: inPeriod, states });
       for (const candidate of inPeriod) unmatched.delete(candidate.mfId);
     }
     if (unmatched.size === 0) break;
@@ -382,23 +403,26 @@ async function locatePaseliChargePeriods(
   return periods;
 }
 
-function candidateActionCounts(
-  period: PaseliChargePeriod,
-  states: ReadonlyMap<string, Awaited<ReturnType<typeof readPaseliChargeRowState>>>,
-): { refresh: boolean } {
-  let refresh = false;
-  for (const candidate of period.candidates) {
-    const state = states.get(candidate.mfId);
-    if (!state || !state.found) {
-      refresh = true;
-      continue;
-    }
-    const action = getPaseliChargeAction(state);
-    if (action === "switch-and-set-target" || action === "set-target" || action === "already-set") {
-      refresh = true;
-    }
-  }
-  return { refresh };
+function needsCashFlowRefetch(period: PaseliChargePeriod): boolean {
+  return period.candidates.some((candidate) => {
+    const state = period.states.get(candidate.mfId);
+    return !state?.found || getPaseliChargeAction(state) !== "skip";
+  });
+}
+
+function getCandidateAction(period: PaseliChargePeriod, candidate: PaseliChargeCandidateRow) {
+  const state = period.states.get(candidate.mfId);
+  return state ? getPaseliChargeAction(state) : "skip";
+}
+
+function countUnrecognizedRows(period: PaseliChargePeriod): number {
+  return period.candidates.filter((candidate) => {
+    const state = period.states.get(candidate.mfId);
+    return (
+      !state?.found ||
+      (!state.isManual && !state.isExcluded && getPaseliChargeAction(state) === "skip")
+    );
+  }).length;
 }
 
 async function importPaseliCharges(
@@ -416,58 +440,40 @@ async function importPaseliCharges(
   const candidates = selectPaseliChargeCandidates(rows, historyRange.from, oldestHistoryDate);
   if (candidates.length === 0) return;
 
-  const groupScope = await createGroupScope(page);
-  if (!groupScope.originalGroup) {
-    throw new Error("Could not read the original Money Forward group selection.");
-  }
-
-  try {
-    await switchGroup(page, NO_GROUP_ID);
+  await withNoGroup(page, "PASELI charge transfer", async () => {
     const periods = await locatePaseliChargePeriods(page, candidates, oldestHistoryDate);
-    const statesByPeriod = new Map<
-      PaseliChargePeriod,
-      Map<string, Awaited<ReturnType<typeof readPaseliChargeRowState>>>
-    >();
     for (const period of periods) {
-      await moveToAccountingPeriod(page, period);
-      const states = new Map<string, Awaited<ReturnType<typeof readPaseliChargeRowState>>>();
-      for (const candidate of period.candidates) {
-        states.set(candidate.mfId, await readPaseliChargeRowState(page, candidate.mfId));
+      if (needsCashFlowRefetch(period)) {
+        await registerCashFlowRefetchMonth(db, period.month);
       }
-      statesByPeriod.set(period, states);
-      const counts = candidateActionCounts(period, states);
-      if (counts.refresh) await registerCashFlowRefetchMonth(db, period.month);
+      const unrecognizedCount = countUnrecognizedRows(period);
+      if (unrecognizedCount > 0) {
+        warn(
+          `Skipped ${unrecognizedCount} PASELI charge candidate(s) in Money Forward accounting month ${period.month} because the row was unavailable or unsupported.`,
+        );
+      }
     }
 
-    const needsDestination = periods.some((period) =>
-      period.candidates.some((candidate) => {
-        const state = statesByPeriod.get(period)?.get(candidate.mfId);
-        const action = state ? getPaseliChargeAction(state) : "skip";
-        return action === "set-target";
-      }),
-    );
-    if (needsDestination) {
-      const period = periods.find((candidatePeriod) =>
-        candidatePeriod.candidates.some((candidate) => {
-          const state = statesByPeriod.get(candidatePeriod)?.get(candidate.mfId);
-          return state !== undefined && getPaseliChargeAction(state) === "set-target";
-        }),
-      );
-      const candidate = period?.candidates.find((row) => {
-        const state = statesByPeriod.get(period)?.get(row.mfId);
-        return state !== undefined && getPaseliChargeAction(state) === "set-target";
-      });
-      if (!period || !candidate)
-        throw new Error("Could not inspect a PASELI transfer destination.");
-      await moveToAccountingPeriod(page, period);
-      await openPaseliTransferEditor(page, candidate.mfId);
-      await getPaseliTransferAccountHash(page);
-      await reloadAccountingMonth(page, period);
+    const chronologicalPeriods = periods.toReversed();
+    const preflightTarget = chronologicalPeriods
+      .flatMap((period) => period.candidates.map((candidate) => ({ period, candidate })))
+      .find(({ period, candidate }) => getCandidateAction(period, candidate) === "set-target");
+    let paseliTargetAccountHash: string | null = null;
+    if (preflightTarget) {
+      await moveToAccountingPeriod(page, preflightTarget.period);
+      await openPaseliTransferEditor(page, preflightTarget.candidate.mfId);
+      paseliTargetAccountHash = await getPaseliTransferAccountHash(page);
+      await reloadAccountingMonthView(page, preflightTarget.period);
     }
 
     let changedCandidates = 0;
-    let paseliTargetAccountHash: string | null = null;
-    for (const period of periods) {
+    const actionablePeriods = chronologicalPeriods.filter((period) =>
+      period.candidates.some((candidate) => {
+        const action = getCandidateAction(period, candidate);
+        return action === "switch-and-set-target" || action === "set-target";
+      }),
+    );
+    for (const period of actionablePeriods) {
       await moveToAccountingPeriod(page, period);
       for (const candidate of period.candidates) {
         const state = await readPaseliChargeRowState(page, candidate.mfId);
@@ -477,7 +483,7 @@ async function importPaseliCharges(
 
         if (action === "switch-and-set-target") {
           await switchPaseliChargeToTransfer(page, candidate.mfId);
-          await reloadAccountingMonth(page, period);
+          await reloadAccountingMonthView(page, period);
           const updatedState = await readPaseliChargeRowState(page, candidate.mfId);
           if (!updatedState.found || !updatedState.isTransfer || updatedState.hasTransferTarget) {
             throw new Error(
@@ -490,7 +496,7 @@ async function importPaseliCharges(
         paseliTargetAccountHash ??= await getPaseliTransferAccountHash(page);
         await submitPaseliTransferTarget(page, paseliTargetAccountHash);
         changedCandidates += 1;
-        await reloadAccountingMonth(page, period);
+        await reloadAccountingMonthView(page, period);
         const verifiedState = await readPaseliChargeRowState(page, candidate.mfId);
         if (
           !verifiedState.found ||
@@ -503,22 +509,7 @@ async function importPaseliCharges(
       }
     }
     info(`Processed ${changedCandidates} PASELI charge transfer(s).`);
-  } catch (error) {
-    try {
-      await groupScope[Symbol.asyncDispose]();
-    } catch {
-      warn(
-        "Could not restore the original Money Forward group selection after PASELI charge transfer failed.",
-      );
-    }
-    throw error;
-  }
-
-  try {
-    await groupScope[Symbol.asyncDispose]();
-  } catch {
-    throw new Error("Could not restore the original Money Forward group selection.");
-  }
+  });
 }
 
 export async function runPaseliPaymentImport(
