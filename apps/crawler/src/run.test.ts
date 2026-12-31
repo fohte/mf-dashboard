@@ -71,7 +71,7 @@ beforeEach(async () => {
     categoryDecision: { config: null, usage: { llmCallsUsed: 0 } },
   });
   vi.mocked(createGroupScope).mockResolvedValue({
-    originalGroup: { id: "group-a", name: "Group A", isCurrent: true },
+    originalGroup: null,
     [Symbol.asyncDispose]: vi.fn<() => Promise<void>>(),
   });
   vi.mocked(runNotificationPhase).mockResolvedValue(null);
@@ -321,7 +321,7 @@ describe("runCrawler progress", () => {
   test("グループ復元に失敗した場合は成功通知とweb refreshを実行しない", async () => {
     const restoreError = new Error("Group switch timed out");
     vi.mocked(createGroupScope).mockResolvedValueOnce({
-      originalGroup: { id: "group-a", name: "Group A", isCurrent: true },
+      originalGroup: null,
       [Symbol.asyncDispose]: vi.fn<() => Promise<void>>().mockRejectedValue(restoreError),
     });
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
@@ -346,7 +346,7 @@ describe("runCrawler progress", () => {
     const restoreError = new Error("Group switch timed out");
     vi.mocked(runScrapePhase).mockRejectedValueOnce(crawlError);
     vi.mocked(createGroupScope).mockResolvedValueOnce({
-      originalGroup: { id: "group-a", name: "Group A", isCurrent: true },
+      originalGroup: null,
       [Symbol.asyncDispose]: vi.fn<() => Promise<void>>().mockRejectedValue(restoreError),
     });
     const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {

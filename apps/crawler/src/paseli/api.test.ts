@@ -60,6 +60,31 @@ describe("crawlAndReadPaseliTransactions", () => {
     expect((transactionsUrl as URL).searchParams.get("from")).toBe("2025-01-01");
   });
 
+  test("waits through queued and running status responses before reading history", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 21, status: "queued" }), { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 21, status: "queued" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 21, status: "running" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 21, status: "success" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify({ transactions: [] }), { status: 200 }));
+    const sleep = vi.fn<(milliseconds: number) => Promise<void>>().mockResolvedValue(undefined);
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher, sleep }),
+    ).resolves.toEqual({ status: "ready", transactions: [] });
+    expect(sleep).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+
   test.each([
     {
       sourceMessage: "auth_failed: private auth detail",
@@ -69,6 +94,11 @@ describe("crawlAndReadPaseliTransactions", () => {
       sourceMessage: "secret_missing: private secret detail",
       expectedMessage:
         "The PASELI crawl failed because its cookie is not registered. Register the PASELI cookie, then retry.",
+    },
+    {
+      sourceMessage: "secret_corrupted: private secret detail",
+      expectedMessage:
+        "The PASELI crawl failed because its cookie could not be read. Re-register the PASELI cookie, then retry.",
     },
     {
       sourceMessage: "crawler_error: private service detail",
@@ -109,6 +139,64 @@ describe("crawlAndReadPaseliTransactions", () => {
       crawlAndReadPaseliTransactions("invalid-url", "2025-01-01", { fetcher }),
     ).rejects.toThrow(/^CRAWLERS_API_URL is not a valid URL\.$/);
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  test("fails when the crawlers API cannot start a crawl", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).rejects.toThrow("The crawlers API could not start the PASELI crawl (HTTP 500).");
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  test("fails when the crawlers API returns an HTTP error while checking status", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).rejects.toThrow("The crawlers API could not read PASELI crawl status (HTTP 503).");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  test("fails when the crawlers API has no run to wait for", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { code: "no_run" } }), { status: 404 }),
+      );
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).rejects.toThrow("The crawlers API has no PASELI crawl to wait for.");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  test("fails when the crawlers API returns an HTTP error while reading transactions", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "success" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 502 }));
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).rejects.toThrow("The crawlers API could not read PASELI transactions (HTTP 502).");
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
   test("fails when the crawl stays active for the full timeout", async () => {

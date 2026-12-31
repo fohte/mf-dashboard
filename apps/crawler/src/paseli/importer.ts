@@ -60,12 +60,17 @@ async function moveToAccountingPeriod(
   currentPeriod?: CashFlowPeriod,
 ): Promise<CashFlowPeriod> {
   let activePeriod = currentPeriod ?? (await readDisplayedCashFlowPeriod(page));
+  let previousDirection: "previous" | "next" | null = null;
   while (activePeriod.month !== target.month) {
     const direction = activePeriod.periodStart > target.periodStart ? "previous" : "next";
+    if (previousDirection !== null && direction !== previousDirection) {
+      throw new Error(`Could not open Money Forward accounting month ${target.month}.`);
+    }
     const nextPeriod = await moveCashFlowPeriod(page, direction);
     if (!nextPeriod) {
       throw new Error(`Could not open Money Forward accounting month ${target.month}.`);
     }
+    previousDirection = direction;
     activePeriod = nextPeriod;
   }
 
@@ -233,6 +238,10 @@ async function importIntoMoneyForward(
 
   info(`Reconciling ${paymentsToInspect.length} PASELI payment(s).`);
   const groupScope = await createGroupScope(page);
+  if (!groupScope.originalGroup) {
+    throw new Error("Could not read the original Money Forward group selection.");
+  }
+
   try {
     await switchGroup(page, NO_GROUP_ID);
     const periodPayments = await locatePaymentPeriods(page, paymentsToInspect, historyRange);
@@ -245,7 +254,12 @@ async function importIntoMoneyForward(
       confirmedMoneyForwardIds,
     );
 
-    for (const { recoveredMappings } of periodPlans) {
+    const refetchedMonths = new Set<string>();
+    for (const { period, recoveredMappings } of periodPlans) {
+      if (recoveredMappings.length > 0) {
+        await registerCashFlowRefetchMonth(db, period.month);
+        refetchedMonths.add(period.month);
+      }
       for (const mapping of recoveredMappings) {
         await confirmPaseliPaymentMapping(
           db,
@@ -272,14 +286,15 @@ async function importIntoMoneyForward(
     const plans = periodPlans.toSorted((left, right) =>
       left.period.periodStart.localeCompare(right.period.periodStart),
     );
-    const monthsToRefetch = plans
+    const registrationMonths = plans
       .filter(({ plan }) => plan.registrations.length > 0)
       .map(({ period }) => period.month);
 
     let paseliAccountHash: string | null = null;
-    if (monthsToRefetch.length > 0) {
+    if (registrationMonths.length > 0) {
       paseliAccountHash = await getPaseliAccountHash(page);
-      for (const month of monthsToRefetch) {
+      for (const month of registrationMonths) {
+        if (refetchedMonths.has(month)) continue;
         await registerCashFlowRefetchMonth(db, month);
       }
     }

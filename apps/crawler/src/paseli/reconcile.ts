@@ -86,10 +86,6 @@ function isMatchingPaseliExpenseDateAndAmount(
   );
 }
 
-function paymentDateAmountKey(payment: Pick<PaseliTransaction, "date" | "amount">): string {
-  return JSON.stringify([payment.date, payment.amount]);
-}
-
 export function planPaseliRegistrations(
   payments: readonly PaseliTransaction[],
   existingItems: readonly CashFlowItem[],
@@ -136,50 +132,7 @@ export function planAwaitingConfirmationRecovery(
   recordedMoneyForwardIds: ReadonlySet<string>,
 ): AwaitingConfirmationRecoveryPlan {
   const exactPlan = planPaseliRegistrations(payments, existingItems, recordedMoneyForwardIds);
-  const mappings = [...exactPlan.mappings];
-  const assignedMoneyForwardIds = new Set([
-    ...recordedMoneyForwardIds,
-    ...mappings.map((mapping) => mapping.moneyForwardTransactionId),
-  ]);
-  const unresolvedGroups = new Map<string, PaseliTransaction[]>();
-  for (const payment of exactPlan.registrations) {
-    const key = paymentDateAmountKey(payment);
-    const group = unresolvedGroups.get(key) ?? [];
-    group.push(payment);
-    unresolvedGroups.set(key, group);
-  }
-
-  const unresolved: PaseliTransaction[] = [];
-  for (const paymentsInGroup of unresolvedGroups.values()) {
-    const reference = paymentsInGroup[0];
-    if (!reference) continue;
-    const amountAndDateMatches = existingItems
-      .filter(
-        (item) =>
-          !assignedMoneyForwardIds.has(item.mfId) &&
-          isMatchingPaseliExpenseDateAndAmount(item, reference),
-      )
-      .toSorted((left, right) => left.mfId.localeCompare(right.mfId));
-
-    if (amountAndDateMatches.length !== paymentsInGroup.length) {
-      unresolved.push(...paymentsInGroup);
-      continue;
-    }
-    for (const [index, payment] of paymentsInGroup.entries()) {
-      const item = amountAndDateMatches[index];
-      if (!item) continue;
-      mappings.push({
-        crawlersTransactionId: payment.id,
-        moneyForwardTransactionId: item.mfId,
-        paymentDate: payment.date,
-        paymentDescription: payment.description,
-        paymentAmount: payment.amount,
-      });
-      assignedMoneyForwardIds.add(item.mfId);
-    }
-  }
-
-  return { mappings, unresolved };
+  return { mappings: exactPlan.mappings, unresolved: exactPlan.registrations };
 }
 
 export function findNewPaseliPaymentRow(

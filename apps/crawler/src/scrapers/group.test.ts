@@ -56,26 +56,6 @@ describe("createGroupScope", () => {
     expect(diagnostics).not.toContain("private-group-id");
     expect(diagnostics).not.toContain("Private Group Name");
   });
-
-  test("元のグループを読めない場合はスコープを作らない", async () => {
-    const selectOption = vi.fn<() => Promise<void>>(async () => undefined);
-    const select = {
-      count: vi.fn<() => Promise<number>>(async () => 0),
-      isVisible: vi.fn<() => Promise<boolean>>(async () => false),
-      waitFor: vi.fn<() => Promise<void>>(async () => undefined),
-      selectOption,
-    };
-    const page = {
-      goto: vi.fn<() => Promise<null>>(async () => null),
-      isClosed: vi.fn<() => boolean>(() => false),
-      locator: vi.fn<() => typeof select>(() => select),
-    } as unknown as Page;
-
-    await expect(createGroupScope(page)).rejects.toThrow(
-      "Could not read the original Money Forward group selection.",
-    );
-    expect(selectOption).not.toHaveBeenCalled();
-  });
 });
 
 describe("switchGroup", () => {

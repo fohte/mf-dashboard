@@ -205,6 +205,11 @@ async function waitForPaseliCrawl(
           "The PASELI crawl failed because its cookie is not registered. Register the PASELI cookie, then retry.",
         );
       }
+      if (failureMessage?.startsWith("secret_corrupted: ")) {
+        throw new Error(
+          "The PASELI crawl failed because its cookie could not be read. Re-register the PASELI cookie, then retry.",
+        );
+      }
       throw new Error("The PASELI crawl failed. Check the crawler configuration, then retry.");
     }
     if (body.status !== "queued" && body.status !== "running") {

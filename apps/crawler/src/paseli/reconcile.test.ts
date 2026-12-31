@@ -173,23 +173,15 @@ describe("PASELI payment reconciliation", () => {
     ).toBe("mf-new");
   });
 
-  test("recovers a pending payment by date and amount when its content changed", () => {
+  test("does not recover a pending payment when only its date and amount match", () => {
     const result = planAwaitingConfirmationRecovery(
       [payment(1)],
       [cashFlowItem("mf-edited", { description: "Changed text" })],
       new Set(),
     );
 
-    expect(result.mappings).toEqual([
-      {
-        crawlersTransactionId: 1,
-        moneyForwardTransactionId: "mf-edited",
-        paymentDate: "2025-02-12",
-        paymentDescription: "Service A",
-        paymentAmount: 120,
-      },
-    ]);
-    expect(result.unresolved).toEqual([]);
+    expect(result.mappings).toEqual([]);
+    expect(result.unresolved.map(({ id }) => id)).toEqual([1]);
   });
 
   test("does not guess when several unmatched rows share the pending date and amount", () => {
