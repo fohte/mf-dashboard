@@ -12,6 +12,11 @@ export interface PaseliRegistrationPlan {
   registrations: PaseliTransaction[];
 }
 
+export interface AwaitingConfirmationRecoveryPlan {
+  mappings: ConfirmedPaseliPaymentMapping[];
+  unresolved: PaseliTransaction[];
+}
+
 interface ConfirmedPaseliPaymentMapping extends PaseliPaymentMapping {
   moneyForwardTransactionId: string;
 }
@@ -20,7 +25,7 @@ export function normalizePaseliDescription(description: string): string {
   return description.normalize("NFKC").replace(/\s+/gu, "");
 }
 
-export function selectPendingPaseliPayments(
+export function selectUnregisteredPaseliPayments(
   transactions: readonly PaseliTransaction[],
   registeredIds: ReadonlySet<number>,
   oldestDate: string,
@@ -69,6 +74,22 @@ export function isMatchingPaseliExpense(
   );
 }
 
+function isMatchingPaseliExpenseDateAndAmount(
+  item: CashFlowItem,
+  payment: Pick<PaseliTransaction, "date" | "amount">,
+): boolean {
+  return (
+    item.type === "expense" &&
+    !item.isTransfer &&
+    item.date === payment.date &&
+    item.amount === payment.amount
+  );
+}
+
+function paymentDateAmountKey(payment: Pick<PaseliTransaction, "date" | "amount">): string {
+  return JSON.stringify([payment.date, payment.amount]);
+}
+
 export function planPaseliRegistrations(
   payments: readonly PaseliTransaction[],
   existingItems: readonly CashFlowItem[],
@@ -96,6 +117,9 @@ export function planPaseliRegistrations(
       mappings.push({
         crawlersTransactionId: payment.id,
         moneyForwardTransactionId: item.mfId,
+        paymentDate: payment.date,
+        paymentDescription: payment.description,
+        paymentAmount: payment.amount,
       });
       assignedMoneyForwardIds.add(item.mfId);
     }
@@ -106,23 +130,74 @@ export function planPaseliRegistrations(
   return { mappings, registrations };
 }
 
+export function planAwaitingConfirmationRecovery(
+  payments: readonly PaseliTransaction[],
+  existingItems: readonly CashFlowItem[],
+  recordedMoneyForwardIds: ReadonlySet<string>,
+): AwaitingConfirmationRecoveryPlan {
+  const exactPlan = planPaseliRegistrations(payments, existingItems, recordedMoneyForwardIds);
+  const mappings = [...exactPlan.mappings];
+  const assignedMoneyForwardIds = new Set([
+    ...recordedMoneyForwardIds,
+    ...mappings.map((mapping) => mapping.moneyForwardTransactionId),
+  ]);
+  const unresolvedGroups = new Map<string, PaseliTransaction[]>();
+  for (const payment of exactPlan.registrations) {
+    const key = paymentDateAmountKey(payment);
+    const group = unresolvedGroups.get(key) ?? [];
+    group.push(payment);
+    unresolvedGroups.set(key, group);
+  }
+
+  const unresolved: PaseliTransaction[] = [];
+  for (const paymentsInGroup of unresolvedGroups.values()) {
+    const reference = paymentsInGroup[0];
+    if (!reference) continue;
+    const amountAndDateMatches = existingItems
+      .filter(
+        (item) =>
+          !assignedMoneyForwardIds.has(item.mfId) &&
+          isMatchingPaseliExpenseDateAndAmount(item, reference),
+      )
+      .toSorted((left, right) => left.mfId.localeCompare(right.mfId));
+
+    if (amountAndDateMatches.length !== paymentsInGroup.length) {
+      unresolved.push(...paymentsInGroup);
+      continue;
+    }
+    for (const [index, payment] of paymentsInGroup.entries()) {
+      const item = amountAndDateMatches[index];
+      if (!item) continue;
+      mappings.push({
+        crawlersTransactionId: payment.id,
+        moneyForwardTransactionId: item.mfId,
+        paymentDate: payment.date,
+        paymentDescription: payment.description,
+        paymentAmount: payment.amount,
+      });
+      assignedMoneyForwardIds.add(item.mfId);
+    }
+  }
+
+  return { mappings, unresolved };
+}
+
 export function findNewPaseliPaymentRow(
   previousMoneyForwardIds: ReadonlySet<string>,
   existingItems: readonly CashFlowItem[],
-  payment: Pick<PaseliTransaction, "date" | "amount">,
+  payment: Pick<PaseliTransaction, "id" | "date" | "amount">,
   month: string,
 ): string {
   const matches = existingItems.filter(
     (item) =>
       !previousMoneyForwardIds.has(item.mfId) &&
-      item.type === "expense" &&
-      !item.isTransfer &&
-      item.date === payment.date &&
-      item.amount === payment.amount,
+      isMatchingPaseliExpenseDateAndAmount(item, payment),
   );
 
   if (matches.length !== 1 || !matches[0]) {
-    throw new Error(`PASELI payment confirmation failed for accounting month ${month}.`);
+    throw new Error(
+      `PASELI payment confirmation failed for accounting month ${month} (crawlers transaction ID: ${payment.id}, matching rows: ${matches.length}).`,
+    );
   }
   return matches[0].mfId;
 }

@@ -83,6 +83,16 @@ function payment(id: number, date: string, description = "Service A") {
   return { id, date, kind: "payment" as const, description, amount: 120 };
 }
 
+function mappingFor(source: ReturnType<typeof payment>, moneyForwardTransactionId: string | null) {
+  return {
+    crawlersTransactionId: source.id,
+    moneyForwardTransactionId,
+    paymentDate: source.date,
+    paymentDescription: source.description,
+    paymentAmount: source.amount,
+  };
+}
+
 function cashFlowItem(
   mfId: string,
   date: string,
@@ -226,7 +236,7 @@ describe("runPaseliPaymentImport", () => {
         { ...payment(2, "2025-02-13", "Charge A"), kind: "charge" },
       ],
     });
-    databaseMappings = [{ crawlersTransactionId: 1, moneyForwardTransactionId: "mf-known" }];
+    databaseMappings = [mappingFor(payment(1, "2025-02-12"), "mf-known")];
 
     await runPaseliPaymentImport(page, "http://crawlers.example");
 
@@ -260,8 +270,8 @@ describe("runPaseliPaymentImport", () => {
     ]);
     expect(mocks.recordPaseliPaymentMappings).toHaveBeenCalledTimes(2);
     expect(databaseMappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-1" },
-      { crawlersTransactionId: 2, moneyForwardTransactionId: "mf-2" },
+      mappingFor(payment(1, "2025-02-12"), "mf-1"),
+      mappingFor(payment(2, "2025-03-12"), "mf-2"),
     ]);
     expect(timerSpy).toHaveBeenCalledWith(expect.any(Function), 1000);
     expect(dispose).toHaveBeenCalledOnce();
@@ -276,9 +286,7 @@ describe("runPaseliPaymentImport", () => {
     await runPaseliPaymentImport(page, "http://crawlers.example");
 
     expect(mocks.registerCashFlowRefetchMonth).toHaveBeenCalledWith({}, "2025-01");
-    expect(databaseMappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-1" },
-    ]);
+    expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-01-05"), "mf-1")]);
   });
 
   test("keeps an accepted but unconfirmed mapping when the reloaded page has no new row", async () => {
@@ -291,13 +299,11 @@ describe("runPaseliPaymentImport", () => {
     });
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      /^PASELI payment confirmation failed for accounting month 2025-03\.$/,
+      /^PASELI payment confirmation failed for accounting month 2025-03 \(crawlers transaction ID: 1, matching rows: 0\)\.$/,
     );
 
     expect(events.slice(-3)).toEqual(["submit:1", "pending:1", "goto"]);
-    expect(databaseMappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: null },
-    ]);
+    expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), null)]);
     expect(mocks.confirmPaseliPaymentMapping).not.toHaveBeenCalled();
   });
 
@@ -306,14 +312,12 @@ describe("runPaseliPaymentImport", () => {
       status: "ready",
       transactions: [payment(1, "2025-03-12")],
     });
-    databaseMappings = [{ crawlersTransactionId: 1, moneyForwardTransactionId: null }];
-    setServerItems("2025-03", [cashFlowItem("mf-recovered", "2025-03-12")]);
+    databaseMappings = [mappingFor(payment(1, "2025-03-12"), null)];
+    setServerItems("2025-03", [cashFlowItem("mf-recovered", "2025-03-12", "Edited content")]);
 
     await runPaseliPaymentImport(page, "http://crawlers.example");
 
-    expect(databaseMappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-recovered" },
-    ]);
+    expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), "mf-recovered")]);
     expect(mocks.submitPaseliPayment).not.toHaveBeenCalled();
   });
 
@@ -322,16 +326,14 @@ describe("runPaseliPaymentImport", () => {
       status: "ready",
       transactions: [payment(1, "2025-03-12")],
     });
-    databaseMappings = [{ crawlersTransactionId: 1, moneyForwardTransactionId: null }];
+    databaseMappings = [mappingFor(payment(1, "2025-03-12"), null)];
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03. Make sure an expense with the same date, amount, and content is present, then retry.",
+      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Make sure an expense with the same date, amount, and content is present, then retry.",
     );
 
     expect(mocks.submitPaseliPayment).not.toHaveBeenCalled();
-    expect(databaseMappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: null },
-    ]);
+    expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), null)]);
   });
 
   test("confirms by date and amount when Money Forward changes the saved content", async () => {
@@ -347,9 +349,7 @@ describe("runPaseliPaymentImport", () => {
 
     await runPaseliPaymentImport(page, "http://crawlers.example");
 
-    expect(databaseMappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-changed" },
-    ]);
+    expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), "mf-changed")]);
   });
 
   test("maps only the required number when matching rows are in excess", async () => {
@@ -364,11 +364,67 @@ describe("runPaseliPaymentImport", () => {
 
     await runPaseliPaymentImport(page, "http://crawlers.example");
 
-    expect(databaseMappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-extra-a" },
-    ]);
+    expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), "mf-extra-a")]);
     expect(mocks.submitPaseliPayment).not.toHaveBeenCalled();
     expect(mocks.registerCashFlowRefetchMonth).not.toHaveBeenCalled();
+  });
+
+  test("does not reuse a row recovered for an awaiting payment as an unregistered payment match", async () => {
+    const firstPayment = payment(1, "2025-03-12");
+    const secondPayment = payment(2, "2025-03-12");
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [firstPayment, secondPayment],
+    });
+    databaseMappings = [mappingFor(firstPayment, null)];
+    setServerItems("2025-03", [cashFlowItem("mf-existing", "2025-03-12")]);
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(databaseMappings).toEqual([
+      mappingFor(firstPayment, "mf-existing"),
+      mappingFor(secondPayment, "mf-2"),
+    ]);
+    expect(mocks.submitPaseliPayment).toHaveBeenCalledTimes(1);
+    expect(mocks.submitPaseliPayment).toHaveBeenCalledWith(
+      page,
+      secondPayment,
+      "paseli-account-hash",
+    );
+  });
+
+  test("uses stored pending details when crawler history no longer includes the payment", async () => {
+    const awaitingPayment = payment(1, "2025-03-12");
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [payment(2, "2025-03-13")],
+    });
+    databaseMappings = [mappingFor(awaitingPayment, null)];
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Make sure an expense with the same date, amount, and content is present, then retry.",
+    );
+
+    expect(mocks.submitPaseliPayment).not.toHaveBeenCalled();
+  });
+
+  test("does not let an out-of-range pending payment block current payments", async () => {
+    const oldPayment = payment(1, "2024-12-12");
+    const currentPayment = payment(2, "2025-03-12");
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [currentPayment],
+    });
+    databaseMappings = [mappingFor(oldPayment, null)];
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(mocks.submitPaseliPayment).toHaveBeenCalledOnce();
+    expect(mocks.submitPaseliPayment).toHaveBeenCalledWith(
+      page,
+      currentPayment,
+      "paseli-account-hash",
+    );
   });
 
   test("does not leave a pending mapping when Money Forward rejects the submission", async () => {

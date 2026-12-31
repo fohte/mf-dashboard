@@ -225,6 +225,9 @@ export const cashFlowRefetchMonths = sqliteTable("cash_flow_refetch_months", {
 export const paseliPayments = sqliteTable("paseli_payments", {
   crawlersTransactionId: integer("crawlers_transaction_id").primaryKey(),
   moneyForwardTransactionId: text("money_forward_transaction_id").unique(),
+  paymentDate: text("payment_date").notNull(),
+  paymentDescription: text("payment_description").notNull(),
+  paymentAmount: integer("payment_amount").notNull(),
   createdAt: text("created_at").notNull(),
   updatedAt: text("updated_at").notNull(),
 });

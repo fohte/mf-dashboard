@@ -215,7 +215,7 @@ export async function switchGroup(page: Page, groupId: string): Promise<Group | 
  */
 export async function createGroupScope(
   page: Page,
-): Promise<AsyncDisposable & { originalGroup: Group | null }> {
+): Promise<AsyncDisposable & { originalGroup: Group }> {
   const originalGroup = await getCurrentGroup(page);
   if (!originalGroup) {
     throw new Error("Could not read the original Money Forward group selection.");
@@ -224,8 +224,6 @@ export async function createGroupScope(
   return {
     originalGroup,
     [Symbol.asyncDispose]: async () => {
-      if (!originalGroup) return;
-
       const MAX_RETRIES = 2;
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {

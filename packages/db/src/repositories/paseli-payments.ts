@@ -6,6 +6,9 @@ import { now } from "../utils";
 export interface PaseliPaymentMapping {
   crawlersTransactionId: number;
   moneyForwardTransactionId: string | null;
+  paymentDate: string;
+  paymentDescription: string;
+  paymentAmount: number;
 }
 
 export async function getPaseliPaymentMappings(db: Db): Promise<PaseliPaymentMapping[]> {
@@ -13,6 +16,9 @@ export async function getPaseliPaymentMappings(db: Db): Promise<PaseliPaymentMap
     .select({
       crawlersTransactionId: schema.paseliPayments.crawlersTransactionId,
       moneyForwardTransactionId: schema.paseliPayments.moneyForwardTransactionId,
+      paymentDate: schema.paseliPayments.paymentDate,
+      paymentDescription: schema.paseliPayments.paymentDescription,
+      paymentAmount: schema.paseliPayments.paymentAmount,
     })
     .from(schema.paseliPayments)
     .orderBy(schema.paseliPayments.crawlersTransactionId)

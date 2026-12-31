@@ -23,8 +23,9 @@ import { crawlAndReadPaseliTransactions, type PaseliTransaction } from "./api.js
 import { getPaseliAccountHash, submitPaseliPayment } from "./money-forward.js";
 import {
   findNewPaseliPaymentRow,
+  planAwaitingConfirmationRecovery,
   planPaseliRegistrations,
-  selectPendingPaseliPayments,
+  selectUnregisteredPaseliPayments,
 } from "./reconcile.js";
 
 interface PeriodPayments extends CashFlowPeriod {
@@ -34,8 +35,8 @@ interface PeriodPayments extends CashFlowPeriod {
 
 interface PeriodPlan {
   period: PeriodPayments;
-  pendingMappings: ReturnType<typeof planPaseliRegistrations>["mappings"];
-  unresolvedPending: PaseliTransaction[];
+  recoveredMappings: ReturnType<typeof planPaseliRegistrations>["mappings"];
+  unresolvedAwaitingConfirmation: PaseliTransaction[];
   plan: ReturnType<typeof planPaseliRegistrations>;
 }
 
@@ -77,14 +78,18 @@ async function moveToAccountingPeriod(
   return activePeriod;
 }
 
-async function readAccountingMonth(page: Page, period: CashFlowPeriod): Promise<PeriodPayments> {
-  const currentPeriod = await openCurrentCashFlowPage(page);
-  await moveToAccountingPeriod(page, period, currentPeriod);
+async function readPeriodItems(page: Page, period: CashFlowPeriod): Promise<CashFlowItem[]> {
   const summary = await extractCashFlowFromPage(page, period);
   if (summary.month !== period.month) {
-    throw new Error("Cash flow month changed while verifying PASELI payment history.");
+    throw new Error("Cash flow month changed while reading PASELI payment history.");
   }
-  return { ...period, payments: [], items: summary.items };
+  return summary.items;
+}
+
+async function reloadAccountingMonth(page: Page, period: CashFlowPeriod): Promise<CashFlowItem[]> {
+  const currentPeriod = await openCurrentCashFlowPage(page);
+  await moveToAccountingPeriod(page, period, currentPeriod);
+  return readPeriodItems(page, period);
 }
 
 async function locatePaymentPeriods(
@@ -101,11 +106,8 @@ async function locatePaymentPeriods(
       (payment) => payment.date >= period.periodStart && payment.date <= period.periodEnd,
     );
     if (periodPayments.length > 0) {
-      const summary = await extractCashFlowFromPage(page, period);
-      if (summary.month !== period.month) {
-        throw new Error("Cash flow month changed while reading PASELI payment history.");
-      }
-      periods.set(period.month, { ...period, payments: periodPayments, items: summary.items });
+      const items = await readPeriodItems(page, period);
+      periods.set(period.month, { ...period, payments: periodPayments, items });
       for (const payment of periodPayments) unmatchedDates.delete(payment.date);
     }
 
@@ -127,10 +129,72 @@ async function delayBetweenPayments(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 1000));
 }
 
-function pendingPaymentError(month: string): Error {
+function awaitingConfirmationError(month: string, paymentIds: readonly number[]): Error {
   return new Error(
-    `A PASELI payment is awaiting confirmation for Money Forward accounting month ${month}. Make sure an expense with the same date, amount, and content is present, then retry.`,
+    `A PASELI payment is awaiting confirmation for Money Forward accounting month ${month} (crawlers transaction IDs: ${paymentIds.join(", ")}). Make sure an expense with the same date, amount, and content is present, then retry.`,
   );
+}
+
+function buildPeriodPlans(
+  periods: readonly PeriodPayments[],
+  awaitingConfirmationIds: ReadonlySet<number>,
+  confirmedMoneyForwardIds: ReadonlySet<string>,
+): PeriodPlan[] {
+  return periods.map((period) => {
+    const awaitingConfirmationInPeriod = period.payments.filter((payment) =>
+      awaitingConfirmationIds.has(payment.id),
+    );
+    const recoveryPlan = planAwaitingConfirmationRecovery(
+      awaitingConfirmationInPeriod,
+      period.items,
+      confirmedMoneyForwardIds,
+    );
+    const usedMoneyForwardIds = new Set([
+      ...confirmedMoneyForwardIds,
+      ...recoveryPlan.mappings.map((mapping) => mapping.moneyForwardTransactionId),
+    ]);
+    const newInPeriod = period.payments.filter(
+      (payment) => !awaitingConfirmationIds.has(payment.id),
+    );
+
+    return {
+      period,
+      recoveredMappings: recoveryPlan.mappings,
+      unresolvedAwaitingConfirmation: recoveryPlan.unresolved,
+      plan: planPaseliRegistrations(newInPeriod, period.items, usedMoneyForwardIds),
+    };
+  });
+}
+
+async function submitAndConfirmPayment(
+  db: ReturnType<typeof getDb>,
+  page: Page,
+  payment: PaseliTransaction,
+  period: CashFlowPeriod,
+  paseliAccountHash: string,
+  currentItems: readonly CashFlowItem[],
+): Promise<CashFlowItem[]> {
+  const previousMoneyForwardIds = new Set(currentItems.map((item) => item.mfId));
+  await submitPaseliPayment(page, payment, paseliAccountHash);
+  await recordPaseliPaymentMappings(db, [
+    {
+      crawlersTransactionId: payment.id,
+      moneyForwardTransactionId: null,
+      paymentDate: payment.date,
+      paymentDescription: payment.description,
+      paymentAmount: payment.amount,
+    },
+  ]);
+
+  const refreshedItems = await reloadAccountingMonth(page, period);
+  const moneyForwardTransactionId = findNewPaseliPaymentRow(
+    previousMoneyForwardIds,
+    refreshedItems,
+    payment,
+    period.month,
+  );
+  await confirmPaseliPaymentMapping(db, payment.id, moneyForwardTransactionId);
+  return refreshedItems;
 }
 
 async function importIntoMoneyForward(
@@ -140,27 +204,31 @@ async function importIntoMoneyForward(
 ): Promise<void> {
   const db = getDb();
   const mappings = await getPaseliPaymentMappings(db);
-  const transactionsById = new Map(
-    transactions.map((transaction) => [transaction.id, transaction]),
-  );
   const registeredIds = new Set(mappings.map((mapping) => mapping.crawlersTransactionId));
   const confirmedMoneyForwardIds = new Set(
     mappings.flatMap((mapping) =>
       mapping.moneyForwardTransactionId === null ? [] : [mapping.moneyForwardTransactionId],
     ),
   );
-  const pendingPayments = mappings.flatMap((mapping) => {
-    if (mapping.moneyForwardTransactionId !== null) return [];
-    const transaction = transactionsById.get(mapping.crawlersTransactionId);
-    if (!transaction) {
-      throw new Error("Could not find a pending PASELI payment in crawler history.");
-    }
-    return transaction.kind === "payment" && transaction.date >= historyRange.from
-      ? [transaction]
-      : [];
-  });
-  const newPayments = selectPendingPaseliPayments(transactions, registeredIds, historyRange.from);
-  const paymentsToInspect = [...pendingPayments, ...newPayments];
+  const awaitingConfirmationPayments = mappings.flatMap((mapping) =>
+    mapping.moneyForwardTransactionId === null && mapping.paymentDate >= historyRange.from
+      ? [
+          {
+            id: mapping.crawlersTransactionId,
+            date: mapping.paymentDate,
+            kind: "payment" as const,
+            description: mapping.paymentDescription,
+            amount: mapping.paymentAmount,
+          },
+        ]
+      : [],
+  );
+  const newPayments = selectUnregisteredPaseliPayments(
+    transactions,
+    registeredIds,
+    historyRange.from,
+  );
+  const paymentsToInspect = [...awaitingConfirmationPayments, ...newPayments];
   if (paymentsToInspect.length === 0) return;
 
   info(`Reconciling ${paymentsToInspect.length} PASELI payment(s).`);
@@ -168,47 +236,37 @@ async function importIntoMoneyForward(
   try {
     await switchGroup(page, NO_GROUP_ID);
     const periodPayments = await locatePaymentPeriods(page, paymentsToInspect, historyRange);
-    const pendingIds = new Set(pendingPayments.map((payment) => payment.id));
-    const periodPlans: PeriodPlan[] = [...periodPayments.values()].map((period) => {
-      const pendingInPeriod = period.payments.filter((payment) => pendingIds.has(payment.id));
-      const pendingPlan = planPaseliRegistrations(
-        pendingInPeriod,
-        period.items,
-        confirmedMoneyForwardIds,
-      );
-      const usedMoneyForwardIds = new Set([
-        ...confirmedMoneyForwardIds,
-        ...pendingPlan.mappings.map((mapping) => mapping.moneyForwardTransactionId),
-      ]);
-      const newInPeriod = period.payments.filter((payment) => !pendingIds.has(payment.id));
-      const plan = planPaseliRegistrations(newInPeriod, period.items, usedMoneyForwardIds);
-      return {
-        period,
-        pendingMappings: pendingPlan.mappings,
-        unresolvedPending: pendingPlan.registrations,
-        plan,
-      };
-    });
+    const awaitingConfirmationIds = new Set(
+      awaitingConfirmationPayments.map((payment) => payment.id),
+    );
+    const periodPlans = buildPeriodPlans(
+      [...periodPayments.values()],
+      awaitingConfirmationIds,
+      confirmedMoneyForwardIds,
+    );
 
-    for (const { pendingMappings } of periodPlans) {
-      for (const mapping of pendingMappings) {
+    for (const { recoveredMappings } of periodPlans) {
+      for (const mapping of recoveredMappings) {
         await confirmPaseliPaymentMapping(
           db,
           mapping.crawlersTransactionId,
           mapping.moneyForwardTransactionId,
         );
-        confirmedMoneyForwardIds.add(mapping.moneyForwardTransactionId);
       }
     }
-    const unresolved = periodPlans.find(({ unresolvedPending }) => unresolvedPending.length > 0);
-    if (unresolved) throw pendingPaymentError(unresolved.period.month);
+    const unresolved = periodPlans.find(
+      ({ unresolvedAwaitingConfirmation }) => unresolvedAwaitingConfirmation.length > 0,
+    );
+    if (unresolved) {
+      throw awaitingConfirmationError(
+        unresolved.period.month,
+        unresolved.unresolvedAwaitingConfirmation.map(({ id }) => id),
+      );
+    }
 
     const existingMappings = periodPlans.flatMap(({ plan }) => plan.mappings);
     if (existingMappings.length > 0) {
       await recordPaseliPaymentMappings(db, existingMappings);
-    }
-    for (const mapping of existingMappings) {
-      confirmedMoneyForwardIds.add(mapping.moneyForwardTransactionId);
     }
 
     const plans = periodPlans.toSorted((left, right) =>
@@ -230,30 +288,19 @@ async function importIntoMoneyForward(
     for (const { period, plan } of plans) {
       if (plan.registrations.length === 0) continue;
       await moveToAccountingPeriod(page, period);
+      let currentItems = await readPeriodItems(page, period);
 
       for (const payment of plan.registrations) {
         if (hasSubmittedPayment) await delayBetweenPayments();
-        const beforeItems = await extractCashFlowFromPage(page, period);
-        if (beforeItems.month !== period.month) {
-          throw new Error("Cash flow month changed before PASELI payment registration.");
-        }
-        const previousMoneyForwardIds = new Set(beforeItems.items.map((item) => item.mfId));
-
-        await submitPaseliPayment(page, payment, paseliAccountHash ?? "");
-        hasSubmittedPayment = true;
-        await recordPaseliPaymentMappings(db, [
-          { crawlersTransactionId: payment.id, moneyForwardTransactionId: null },
-        ]);
-
-        const refreshed = await readAccountingMonth(page, period);
-        const moneyForwardTransactionId = findNewPaseliPaymentRow(
-          previousMoneyForwardIds,
-          refreshed.items,
+        currentItems = await submitAndConfirmPayment(
+          db,
+          page,
           payment,
-          period.month,
+          period,
+          paseliAccountHash ?? "",
+          currentItems,
         );
-        await confirmPaseliPaymentMapping(db, payment.id, moneyForwardTransactionId);
-        confirmedMoneyForwardIds.add(moneyForwardTransactionId);
+        hasSubmittedPayment = true;
       }
     }
   } catch (error) {

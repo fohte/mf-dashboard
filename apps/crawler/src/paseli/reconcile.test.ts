@@ -6,8 +6,9 @@ import {
   groupPaseliPayments,
   isMatchingPaseliExpense,
   normalizePaseliDescription,
+  planAwaitingConfirmationRecovery,
   planPaseliRegistrations,
-  selectPendingPaseliPayments,
+  selectUnregisteredPaseliPayments,
 } from "./reconcile.js";
 
 function payment(id: number, options: Partial<PaseliTransaction> = {}): PaseliTransaction {
@@ -38,7 +39,7 @@ function cashFlowItem(mfId: string, options: Partial<CashFlowItem> = {}): CashFl
 
 describe("PASELI payment reconciliation", () => {
   test("ignores charges, old payments, and IDs that are already recorded", () => {
-    const result = selectPendingPaseliPayments(
+    const result = selectUnregisteredPaseliPayments(
       [payment(1), payment(2, { kind: "charge" }), payment(3, { date: "2024-12-31" }), payment(4)],
       new Set([1]),
       "2025-01-01",
@@ -79,7 +80,13 @@ describe("PASELI payment reconciliation", () => {
     );
 
     expect(result.mappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-a" },
+      {
+        crawlersTransactionId: 1,
+        moneyForwardTransactionId: "mf-a",
+        paymentDate: "2025-02-12",
+        paymentDescription: "Service A",
+        paymentAmount: 120,
+      },
     ]);
     expect(result.registrations.map(({ id }) => id)).toEqual([2, 3]);
   });
@@ -92,8 +99,20 @@ describe("PASELI payment reconciliation", () => {
     );
 
     expect(result.mappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-a" },
-      { crawlersTransactionId: 2, moneyForwardTransactionId: "mf-b" },
+      {
+        crawlersTransactionId: 1,
+        moneyForwardTransactionId: "mf-a",
+        paymentDate: "2025-02-12",
+        paymentDescription: "Service A",
+        paymentAmount: 120,
+      },
+      {
+        crawlersTransactionId: 2,
+        moneyForwardTransactionId: "mf-b",
+        paymentDate: "2025-02-12",
+        paymentDescription: "Service A",
+        paymentAmount: 120,
+      },
     ]);
     expect(result.registrations).toEqual([]);
   });
@@ -106,7 +125,13 @@ describe("PASELI payment reconciliation", () => {
     );
 
     expect(result.mappings).toEqual([
-      { crawlersTransactionId: 2, moneyForwardTransactionId: "mf-b" },
+      {
+        crawlersTransactionId: 2,
+        moneyForwardTransactionId: "mf-b",
+        paymentDate: "2025-02-12",
+        paymentDescription: "Service A",
+        paymentAmount: 120,
+      },
     ]);
     expect(result.registrations).toEqual([]);
   });
@@ -120,8 +145,20 @@ describe("PASELI payment reconciliation", () => {
     );
 
     expect(result.mappings).toEqual([
-      { crawlersTransactionId: 1, moneyForwardTransactionId: "mf-a" },
-      { crawlersTransactionId: 2, moneyForwardTransactionId: "mf-b" },
+      {
+        crawlersTransactionId: 1,
+        moneyForwardTransactionId: "mf-a",
+        paymentDate: "2025-02-12",
+        paymentDescription: "Service A",
+        paymentAmount: 120,
+      },
+      {
+        crawlersTransactionId: 2,
+        moneyForwardTransactionId: "mf-b",
+        paymentDate: "2025-02-12",
+        paymentDescription: "Service A",
+        paymentAmount: 120,
+      },
     ]);
   });
 
@@ -136,9 +173,42 @@ describe("PASELI payment reconciliation", () => {
     ).toBe("mf-new");
   });
 
+  test("recovers a pending payment by date and amount when its content changed", () => {
+    const result = planAwaitingConfirmationRecovery(
+      [payment(1)],
+      [cashFlowItem("mf-edited", { description: "Changed text" })],
+      new Set(),
+    );
+
+    expect(result.mappings).toEqual([
+      {
+        crawlersTransactionId: 1,
+        moneyForwardTransactionId: "mf-edited",
+        paymentDate: "2025-02-12",
+        paymentDescription: "Service A",
+        paymentAmount: 120,
+      },
+    ]);
+    expect(result.unresolved).toEqual([]);
+  });
+
+  test("does not guess when several unmatched rows share the pending date and amount", () => {
+    const result = planAwaitingConfirmationRecovery(
+      [payment(1)],
+      [
+        cashFlowItem("mf-a", { description: "Edited A" }),
+        cashFlowItem("mf-b", { description: "Edited B" }),
+      ],
+      new Set(),
+    );
+
+    expect(result.mappings).toEqual([]);
+    expect(result.unresolved.map(({ id }) => id)).toEqual([1]);
+  });
+
   test("fails verification unless exactly one new matching expense exists", () => {
     expect(() => findNewPaseliPaymentRow(new Set(), [], payment(1), "2025-02")).toThrow(
-      /^PASELI payment confirmation failed for accounting month 2025-02\.$/,
+      "PASELI payment confirmation failed for accounting month 2025-02 (crawlers transaction ID: 1, matching rows: 0).",
     );
     expect(() =>
       findNewPaseliPaymentRow(
@@ -147,6 +217,20 @@ describe("PASELI payment reconciliation", () => {
         payment(1),
         "2025-02",
       ),
-    ).toThrow(/^PASELI payment confirmation failed for accounting month 2025-02\.$/);
+    ).toThrow(
+      "PASELI payment confirmation failed for accounting month 2025-02 (crawlers transaction ID: 1, matching rows: 2).",
+    );
+  });
+
+  test.each([
+    { description: "different amount", item: { amount: 999 } },
+    { description: "different date", item: { date: "2025-02-13" } },
+    { description: "income", item: { type: "income" as const } },
+    { description: "transfer", item: { type: "transfer" as const } },
+    { description: "transfer flag", item: { isTransfer: true } },
+  ])("ignores a new expense candidate with $description", ({ item }) => {
+    expect(() =>
+      findNewPaseliPaymentRow(new Set(), [cashFlowItem("mf-other", item)], payment(1), "2025-02"),
+    ).toThrow(/matching rows: 0/);
   });
 });
