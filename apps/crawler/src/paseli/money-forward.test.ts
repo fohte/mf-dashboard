@@ -73,21 +73,27 @@ describe("selectPaseliTransferAccountHash", () => {
 describe("submitPaseliTransferTarget", () => {
   test("waits for transfer options and destination save responses", async () => {
     const events: string[] = [];
-    const page = {
-      waitForResponse: vi.fn(async () => ({ ok: () => true })),
-      locator: vi.fn((selector: string) => ({
+    const waitForResponse = vi
+      .fn<(...args: unknown[]) => Promise<{ ok: () => boolean }>>()
+      .mockResolvedValue({ ok: () => true });
+    const locator = vi
+      .fn<(selector: string) => { selectOption: () => Promise<void>; click: () => Promise<void> }>()
+      .mockImplementation((selector) => ({
         selectOption: async () => {
           events.push(`select:${selector}`);
         },
         click: async () => {
           events.push(`click:${selector}`);
         },
-      })),
+      }));
+    const page = {
+      waitForResponse,
+      locator,
     } as unknown as Page;
 
     await submitPaseliTransferTarget(page, "account-a");
 
-    expect(page.waitForResponse).toHaveBeenCalledTimes(2);
+    expect(waitForResponse).toHaveBeenCalledTimes(2);
     expect(events).toEqual([
       "select:#user_asset_act_partner_account_id_hash",
       "click:#submit-button_type",
