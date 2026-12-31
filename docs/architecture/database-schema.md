@@ -130,6 +130,12 @@ erDiagram
         text updated_at
     }
 
+    cash_flow_refetch_months {
+        text month PK "accounting month"
+        text created_at
+        text updated_at
+    }
+
     group_cash_flow_periods {
         integer id PK
         text group_id FK "CASCADE"

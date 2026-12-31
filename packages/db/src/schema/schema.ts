@@ -216,6 +216,12 @@ export const cashFlowPeriods = sqliteTable(
   (table) => [uniqueIndex("cash_flow_periods_month_idx").on(table.month)],
 );
 
+export const cashFlowRefetchMonths = sqliteTable("cash_flow_refetch_months", {
+  month: text("month").primaryKey(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export const groupCashFlowPeriods = sqliteTable(
   "group_cash_flow_periods",
   {

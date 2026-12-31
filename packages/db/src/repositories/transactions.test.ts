@@ -13,6 +13,8 @@ import {
   saveTransactionsForMonth,
   saveTransactionsForMonths,
   findExistingTransactionMfIds,
+  getOldestCashFlowRefetchMonth,
+  registerCashFlowRefetchMonth,
 } from "./transactions";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
@@ -32,6 +34,24 @@ afterAll(() => {
 
 beforeEach(async () => {
   await resetTestDb(db);
+});
+
+describe("registerCashFlowRefetchMonth", () => {
+  test("同じ月を複数回登録しても1件だけ保持する", async () => {
+    await registerCashFlowRefetchMonth(db, "2026-04");
+    await registerCashFlowRefetchMonth(db, "2026-04");
+
+    await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([
+      expect.objectContaining({ month: "2026-04" }),
+    ]);
+  });
+
+  test("最も古い登録月を返す", async () => {
+    await registerCashFlowRefetchMonth(db, "2026-06");
+    await registerCashFlowRefetchMonth(db, "2026-04");
+
+    await expect(getOldestCashFlowRefetchMonth(db)).resolves.toBe("2026-04");
+  });
 });
 
 describe("saveTransaction", () => {

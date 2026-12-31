@@ -13,6 +13,7 @@ import {
   saveScrapedData,
   saveScrapedDataBatch,
 } from "./save-scraped-data";
+import { registerCashFlowRefetchMonth } from "./transactions";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
 
@@ -957,6 +958,7 @@ describe("saveScrapedData", () => {
       ],
     });
 
+    await registerCashFlowRefetchMonth(db, "2026-07");
     await saveScrapedDataBatch(db, {
       groupOnlyData: [],
       historyMonths: [
@@ -972,6 +974,7 @@ describe("saveScrapedData", () => {
     await expect(hasGroupCashFlowPeriod(db, "group-a", "2026-07")).resolves.toBe(false);
     await expect(db.select().from(schema.groupCashFlowPeriods).all()).resolves.toEqual([]);
     await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([]);
+    await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([]);
   });
 
   test("invalid group period replacement leaves the previous period intact", async () => {
@@ -1068,6 +1071,7 @@ describe("saveScrapedData", () => {
         ]),
       ],
     });
+    await registerCashFlowRefetchMonth(db, "2026-07");
 
     await expect(
       saveScrapedDataBatch(db, {
@@ -1101,6 +1105,9 @@ describe("saveScrapedData", () => {
     await expect(db.select().from(schema.groupCashFlowPeriods).all()).resolves.toHaveLength(1);
     await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([
       expect.objectContaining({ mfId: "transaction-old", category: "Category A" }),
+    ]);
+    await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([
+      expect.objectContaining({ month: "2026-07" }),
     ]);
   });
 

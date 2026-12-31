@@ -31,6 +31,7 @@ import { saveSpendingTargets } from "./spending-targets";
 import { saveAssetHistory } from "./summaries";
 import {
   assertNonOverlappingTransactionRanges,
+  deleteCashFlowRefetchMonth,
   replaceTransactionsForMonth,
   type TransactionPeriodReplacement,
 } from "./transactions";
@@ -183,6 +184,7 @@ export async function saveScrapedDataBatch(
             isComplete,
           ),
         );
+        await deleteCashFlowRefetchMonth(transaction, month);
       }
     }
     for (const period of data.groupCashFlowPeriods ?? []) {

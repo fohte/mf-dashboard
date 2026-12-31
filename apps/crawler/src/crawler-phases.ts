@@ -7,6 +7,7 @@ import { hasGroupCashFlowPeriod } from "@mf-dashboard/db/repository/group-cash-f
 import { saveScrapedDataBatch } from "@mf-dashboard/db/repository/save-scraped-data";
 import {
   hasCashFlowPeriod,
+  getOldestCashFlowRefetchMonth,
   type TransactionPeriodReplacement,
 } from "@mf-dashboard/db/repository/transactions";
 import type { CashFlowSummary, GroupCashFlowPeriodReplacement } from "@mf-dashboard/db/types";
@@ -286,9 +287,23 @@ export async function runCashFlowHistoryPhase(
   const activeAccountingMonth = config.activeAccountingMonth ?? getHistoryMonth(now, 0);
   const maxMonths = getHistoryMaxMonthsFromAnchor(activeAccountingMonth);
 
-  // Always refresh the current and previous periods so transactions posted late by an
-  // institution are incorporated. History mode extends that window to the oldest gap.
+  // Always refresh recent periods for delayed transactions; history gaps and refetch requests
+  // can extend the range to older periods.
   let monthsToFetch = Math.min(2, maxMonths);
+  const oldestRefetchMonth = await getOldestCashFlowRefetchMonth(db);
+  if (oldestRefetchMonth && oldestRefetchMonth <= activeAccountingMonth) {
+    const oldestFetchableMonth = getHistoryMonthFromAnchor(activeAccountingMonth, maxMonths - 1);
+    if (oldestRefetchMonth < oldestFetchableMonth) {
+      monthsToFetch = maxMonths;
+    } else {
+      for (let i = 0; i < maxMonths; i++) {
+        if (getHistoryMonthFromAnchor(activeAccountingMonth, i) === oldestRefetchMonth) {
+          monthsToFetch = Math.max(monthsToFetch, i + 1);
+          break;
+        }
+      }
+    }
+  }
   if (config.isHistoryMode) {
     for (let i = 2; i < maxMonths; i++) {
       const month = getHistoryMonthFromAnchor(activeAccountingMonth, i);
