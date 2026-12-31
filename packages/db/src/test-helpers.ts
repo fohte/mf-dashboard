@@ -34,6 +34,7 @@ export async function resetTestDb(db: Db): Promise<void> {
   await db.delete(schema.holdings).run();
   await db.delete(schema.accountStatuses).run();
   await db.delete(schema.transactions).run();
+  await db.delete(schema.paseliPayments).run();
   await db.delete(schema.cashFlowPeriods).run();
   await db.delete(schema.cashFlowRefetchMonths).run();
   await db.delete(schema.bankForecastManualEvents).run();

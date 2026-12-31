@@ -15,6 +15,12 @@ MoneyForward への認証成功後、家計簿データの取得前に自動実�
 
 Hook の失敗理由は進捗には表示されません。ログには失敗した hook のファイル名とエラーメッセージの 1 行目が出ます。Slack、Discord、Sentry に送るエラーメッセージも 1 行目だけです。個人情報の漏えいを防ぐため、例外メッセージや例外に渡す値に、取引明細の内容、金額、口座名を含めないでください。
 
+## PASELI 利用明細の登録
+
+`20-paseli-payments.ts` は `CRAWLERS_API_URL` で指定した HTTP API を使い、PASELI 取得を開始し、状態を確認して、利用明細を取得します。API には `POST /api/crawl/paseli`、`GET /api/crawl/paseli/status`、`GET /api/paseli/transactions?from=YYYY-MM-DD` が必要です。環境変数がない場合は何もせず、API が PASELI 取得は無効だと返した場合は、その状態をログに出して登録を省略します。
+
+Docker Compose では `.env` に `CRAWLERS_API_URL` を設定します。PASELI 利用明細を登録するには、Money Forward の支出元候補に「PASELI」で始まる口座がちょうど 1 つ必要です。API で PASELI 取得を有効にすると、未登録の利用明細が Money Forward に登録されます。
+
 ## hook の作り方
 
 ### 1. ファイルを作成する
