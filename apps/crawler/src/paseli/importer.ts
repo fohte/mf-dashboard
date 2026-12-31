@@ -135,7 +135,7 @@ async function delayBetweenPayments(): Promise<void> {
 
 function awaitingConfirmationError(month: string, paymentIds: readonly number[]): Error {
   return new Error(
-    `A PASELI payment is awaiting confirmation for Money Forward accounting month ${month} (crawlers transaction IDs: ${paymentIds.join(", ")}). Make sure a Money Forward expense matches this PASELI payment's date, amount, and content, then retry. If a same-date, same-amount expense is this payment with edited content, edit it to match; otherwise add a matching expense.`,
+    `A PASELI payment is awaiting confirmation for Money Forward accounting month ${month} (crawlers transaction IDs: ${paymentIds.join(", ")}). Check whether this payment is already recorded in Money Forward. If it was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.`,
   );
 }
 

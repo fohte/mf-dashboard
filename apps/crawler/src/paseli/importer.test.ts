@@ -387,7 +387,7 @@ describe("runPaseliPaymentImport", () => {
     ]);
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Make sure a Money Forward expense matches this PASELI payment's date, amount, and content, then retry. If a same-date, same-amount expense is this payment with edited content, edit it to match; otherwise add a matching expense.",
+      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Check whether this payment is already recorded in Money Forward. If it was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
     );
 
     expect(databaseMappings).toEqual([mappingFor(pendingPayment, null)]);
@@ -403,7 +403,7 @@ describe("runPaseliPaymentImport", () => {
     databaseMappings = [mappingFor(payment(1, "2025-03-12"), null)];
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Make sure a Money Forward expense matches this PASELI payment's date, amount, and content, then retry. If a same-date, same-amount expense is this payment with edited content, edit it to match; otherwise add a matching expense.",
+      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Check whether this payment is already recorded in Money Forward. If it was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
     );
 
     expect(mocks.submitPaseliPayment).not.toHaveBeenCalled();
@@ -476,7 +476,7 @@ describe("runPaseliPaymentImport", () => {
     databaseMappings = [mappingFor(awaitingPayment, null)];
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Make sure a Money Forward expense matches this PASELI payment's date, amount, and content, then retry. If a same-date, same-amount expense is this payment with edited content, edit it to match; otherwise add a matching expense.",
+      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Check whether this payment is already recorded in Money Forward. If it was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
     );
 
     expect(mocks.submitPaseliPayment).not.toHaveBeenCalled();
