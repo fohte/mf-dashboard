@@ -199,7 +199,7 @@ describe("PASELI payment reconciliation", () => {
 
   test("fails verification unless exactly one new matching expense exists", () => {
     expect(() => findNewPaseliPaymentRow(new Set(), [], payment(1), "2025-02")).toThrow(
-      "PASELI payment confirmation failed for accounting month 2025-02 (crawlers transaction ID: 1, matching rows: 0).",
+      "PASELI payment confirmation failed for accounting month 2025-02 (0 matching rows).",
     );
     expect(() =>
       findNewPaseliPaymentRow(
@@ -208,9 +208,7 @@ describe("PASELI payment reconciliation", () => {
         payment(1),
         "2025-02",
       ),
-    ).toThrow(
-      "PASELI payment confirmation failed for accounting month 2025-02 (crawlers transaction ID: 1, matching rows: 2).",
-    );
+    ).toThrow("PASELI payment confirmation failed for accounting month 2025-02 (2 matching rows).");
   });
 
   test.each([
@@ -222,6 +220,6 @@ describe("PASELI payment reconciliation", () => {
   ])("ignores a new expense candidate with $description", ({ item }) => {
     expect(() =>
       findNewPaseliPaymentRow(new Set(), [cashFlowItem("mf-other", item)], payment(1), "2025-02"),
-    ).toThrow(/matching rows: 0/);
+    ).toThrow(/0 matching rows/);
   });
 });

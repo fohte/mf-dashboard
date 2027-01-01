@@ -17,9 +17,11 @@ Hook の失敗理由は進捗には表示されません。ログには失敗し
 
 ## PASELI 利用明細の登録
 
-`20-paseli-payments.ts` は `CRAWLERS_API_URL` で指定した HTTP API を使い、PASELI 取得を開始し、状態を確認して、利用明細を取得します。API には `POST /api/crawl/paseli`、`GET /api/crawl/paseli/status`、`GET /api/paseli/transactions?from=YYYY-MM-DD` が必要です。環境変数がない場合は何もせず、API が PASELI 取得は無効だと返した場合は、その状態をログに出して登録を省略します。
+`20-paseli-payments.ts` は `CRAWLERS_API_URL` で指定した HTTP API を使い、PASELI 取得を開始し、状態を確認して、利用明細とチャージを取得します。API には `POST /api/crawl/paseli`、`GET /api/crawl/paseli/status`、`GET /api/paseli/transactions?from=YYYY-MM-DD` が必要です。環境変数がない場合は何もせず、API が PASELI 取得は無効だと返した場合は、その状態をログに出して登録を省略します。
 
-Docker Compose では `.env` に `CRAWLERS_API_URL` を設定します。PASELI 利用明細を登録するには、Money Forward の支出元候補に「PASELI」で始まる口座がちょうど 1 つ必要です。API で PASELI 取得を有効にすると、未登録の利用明細が Money Forward に登録されます。
+Docker Compose では `.env` に `CRAWLERS_API_URL` を設定します。PASELI 利用明細を登録するには、Money Forward の支出元候補に、名前を NFKC 正規化して英字の大小を無視したうえで「PASELI (」から始まる口座がちょうど 1 つ必要です。チャージ支出を振替に変更するには、支出元候補に名前が「PASELI (」で始まる口座と、同じ正規化後の名前に PASELI を含む口座がそれぞれちょうど 1 つ、振替先候補に同じ正規化後の名前に PASELI を含む口座がちょうど 1 つ必要です。API で PASELI 取得を有効にすると、未登録の利用明細が Money Forward に登録されます。摘要に PASELI を含む既存のチャージ支出は振替に変更し、PASELI 口座を振替先に設定します。手入力の明細 (振替を含む)、計算対象外の支出、振替先が設定済みの振替は変更しません。振替先未設定の振替は、計算対象外の表示があっても PASELI 口座を設定します。振替先を設定できず Hook が失敗した場合、次の実行で未設定の振替を再処理します。
+
+利用明細の確認待ちで Hook が失敗した場合は、DB の `paseli_payments` テーブルで `money_forward_transaction_id` が未設定の行を確認してください。支払日、内容、金額をもとに Money Forward に支出が登録済みか確認し、日付、内容、金額が異なる支出があれば一致するよう修正してください。支出がない場合だけ追加してください。次回の実行で Money Forward の明細と対応付けられます。
 
 ## hook の作り方
 

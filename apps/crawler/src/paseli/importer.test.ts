@@ -1,4 +1,5 @@
 import type { PaseliPaymentMapping } from "@mf-dashboard/db/repository/paseli-payments";
+import type { PaseliChargeCandidateRow } from "@mf-dashboard/db/repository/transactions";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import type { Page } from "playwright";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -11,6 +12,9 @@ const mocks = vi.hoisted(() => ({
   crawlAndReadPaseliTransactions:
     vi.fn<(baseUrl: string, from: string) => Promise<PaseliCrawlResult>>(),
   getDb: vi.fn<() => object>(),
+  assertPaseliAccountsAvailable: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  getPaseliChargeCandidateRows:
+    vi.fn<(db: object, from: string) => Promise<PaseliChargeCandidateRow[]>>(),
   getPaseliPaymentMappings: vi.fn<(db: object) => Promise<PaseliPaymentMapping[]>>(),
   info: vi.fn<(message: string) => void>(),
   warn: vi.fn<(message: string) => void>(),
@@ -18,12 +22,18 @@ const mocks = vi.hoisted(() => ({
   ensureCurrentCashFlowView: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   extractCashFlowFromPage: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   getPaseliAccountHash: vi.fn<(...args: unknown[]) => Promise<string>>(),
+  getPaseliTransferAccountHash: vi.fn<(...args: unknown[]) => Promise<string>>(),
+  isPaseliTransferTarget: vi.fn<(...args: unknown[]) => Promise<boolean>>(),
   moveCashFlowPeriod: vi.fn<(...args: unknown[]) => Promise<CashFlowPeriod | null>>(),
   readDisplayedCashFlowPeriod: vi.fn<(...args: unknown[]) => Promise<CashFlowPeriod>>(),
   registerCashFlowRefetchMonth: vi.fn<(db: object, month: string) => Promise<void>>(),
+  openPaseliTransferEditor: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  readPaseliChargeRowState: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   recordPaseliPaymentMappings:
     vi.fn<(db: object, mappings: readonly PaseliPaymentMapping[]) => Promise<void>>(),
   submitPaseliPayment: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  submitPaseliTransferTarget: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  switchPaseliChargeToTransfer: vi.fn<(...args: unknown[]) => Promise<void>>(),
   switchGroup: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }));
 
@@ -31,6 +41,7 @@ vi.mock("@mf-dashboard/db", () => ({
   getDb: mocks.getDb,
 }));
 vi.mock("@mf-dashboard/db/repository/transactions", () => ({
+  getPaseliChargeCandidateRows: mocks.getPaseliChargeCandidateRows,
   registerCashFlowRefetchMonth: mocks.registerCashFlowRefetchMonth,
 }));
 vi.mock("@mf-dashboard/db/repository/paseli-payments", () => ({
@@ -54,8 +65,15 @@ vi.mock("./api.js", () => ({
   crawlAndReadPaseliTransactions: mocks.crawlAndReadPaseliTransactions,
 }));
 vi.mock("./money-forward.js", () => ({
+  assertPaseliAccountsAvailable: mocks.assertPaseliAccountsAvailable,
   getPaseliAccountHash: mocks.getPaseliAccountHash,
+  getPaseliTransferAccountHash: mocks.getPaseliTransferAccountHash,
+  isPaseliTransferTarget: mocks.isPaseliTransferTarget,
+  openPaseliTransferEditor: mocks.openPaseliTransferEditor,
+  readPaseliChargeRowState: mocks.readPaseliChargeRowState,
+  submitPaseliTransferTarget: mocks.submitPaseliTransferTarget,
   submitPaseliPayment: mocks.submitPaseliPayment,
+  switchPaseliChargeToTransfer: mocks.switchPaseliChargeToTransfer,
 }));
 
 import { getPaseliHistoryRange, runPaseliPaymentImport } from "./importer.js";
@@ -93,6 +111,38 @@ function mappingFor(source: ReturnType<typeof payment>, moneyForwardTransactionI
   };
 }
 
+function chargeCandidate(
+  overrides: Partial<PaseliChargeCandidateRow> = {},
+): PaseliChargeCandidateRow {
+  return {
+    mfId: "mf-charge-a",
+    date: "2025-03-12",
+    description: "PASELI Charge",
+    type: "transfer",
+    isTransfer: true,
+    isExcludedFromCalculation: false,
+    accountId: 1,
+    accountName: "Card A",
+    transferTargetAccountId: null,
+    ...overrides,
+  };
+}
+
+const unresolvedChargeState = {
+  found: true,
+  isManual: false,
+  isExcluded: true,
+  isTransfer: true,
+  hasTransferTarget: false,
+  canSwitchToTransfer: false,
+};
+const switchableChargeState = {
+  ...unresolvedChargeState,
+  isExcluded: false,
+  isTransfer: false,
+  canSwitchToTransfer: true,
+};
+
 function cashFlowItem(
   mfId: string,
   date: string,
@@ -117,6 +167,8 @@ function setServerItems(month: string, items: CashFlowItem[]) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-31T12:00:00+09:00"));
   vi.clearAllMocks();
   activePeriod = periods[2]!;
   serverItemsByMonth = {};
@@ -124,6 +176,8 @@ beforeEach(() => {
   databaseMappings = [];
   events = [];
   mocks.getDb.mockReturnValue({});
+  mocks.assertPaseliAccountsAvailable.mockResolvedValue(undefined);
+  mocks.getPaseliChargeCandidateRows.mockResolvedValue([]);
   mocks.getPaseliPaymentMappings.mockImplementation(async () => [...databaseMappings]);
   mocks.confirmPaseliPaymentMapping.mockImplementation(async (_db, id, moneyForwardId) => {
     const mapping = databaseMappings.find((candidate) => candidate.crawlersTransactionId === id);
@@ -160,6 +214,16 @@ beforeEach(() => {
     events.push(`refetch:${month}`);
   });
   mocks.getPaseliAccountHash.mockResolvedValue("paseli-account-hash");
+  mocks.getPaseliTransferAccountHash.mockResolvedValue("paseli-transfer-account-hash");
+  mocks.isPaseliTransferTarget.mockResolvedValue(true);
+  mocks.readPaseliChargeRowState.mockResolvedValue({
+    found: false,
+    isManual: false,
+    isExcluded: false,
+    isTransfer: false,
+    hasTransferTarget: false,
+    canSwitchToTransfer: false,
+  });
   mocks.submitPaseliPayment.mockImplementation(async (_page, value) => {
     const submittedPayment = value as ReturnType<typeof payment>;
     events.push(`submit:${submittedPayment.id}`);
@@ -201,6 +265,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("getPaseliHistoryRange", () => {
@@ -243,9 +308,304 @@ describe("runPaseliPaymentImport", () => {
 
     await runPaseliPaymentImport(page, "http://crawlers.example");
 
-    expect(mocks.getDb).toHaveBeenCalledOnce();
+    expect(mocks.getDb).toHaveBeenCalledTimes(2);
     expect(mocks.createGroupScope).not.toHaveBeenCalled();
     expect(goto).not.toHaveBeenCalled();
+  });
+
+  test("does not open Money Forward when the charge candidate query is empty", async () => {
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(mocks.getPaseliChargeCandidateRows).toHaveBeenCalledOnce();
+    expect(mocks.createGroupScope).not.toHaveBeenCalled();
+    expect(goto).not.toHaveBeenCalled();
+  });
+
+  test("does not inspect or change charge candidates when payment registration fails", async () => {
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [payment(1, "2025-03-12"), { ...payment(2, "2025-03-13"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([
+      chargeCandidate({ type: "expense", isTransfer: false }),
+    ]);
+    mocks.submitPaseliPayment.mockRejectedValue(new Error("Payment registration failed."));
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Payment registration failed.",
+    );
+
+    expect(mocks.getPaseliChargeCandidateRows).not.toHaveBeenCalled();
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+  });
+
+  test("checks transfer destination availability before changing unresolved transfers", async () => {
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([chargeCandidate()]);
+    mocks.readPaseliChargeRowState.mockResolvedValue(unresolvedChargeState);
+    mocks.getPaseliTransferAccountHash.mockRejectedValue(
+      new Error("Exactly one PASELI transfer destination must be available."),
+    );
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Exactly one PASELI transfer destination must be available.",
+    );
+
+    expect(mocks.openPaseliTransferEditor).toHaveBeenCalledOnce();
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test("switches a charge, sets its transfer target, and queues its accounting month", async () => {
+    const candidate = chargeCandidate({
+      type: "expense",
+      isTransfer: false,
+    });
+    const states = new Map([[candidate.mfId, switchableChargeState]]);
+    let activeTransferId = "";
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
+    mocks.assertPaseliAccountsAvailable.mockImplementation(async () => {
+      events.push("account-check");
+    });
+    mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) => {
+      return states.get(mfId as string);
+    });
+    mocks.switchPaseliChargeToTransfer.mockImplementation(async (_page, mfId) => {
+      events.push(`switch:${mfId as string}`);
+      states.set(mfId as string, unresolvedChargeState);
+    });
+    mocks.openPaseliTransferEditor.mockImplementation(async (_page, mfId) => {
+      activeTransferId = mfId as string;
+    });
+    mocks.submitPaseliTransferTarget.mockImplementation(async () => {
+      states.set(activeTransferId, { ...unresolvedChargeState, hasTransferTarget: true });
+    });
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(mocks.registerCashFlowRefetchMonth).toHaveBeenCalledWith({}, "2025-03");
+    expect(events.indexOf("refetch:2025-03")).toBeLessThan(events.indexOf("account-check"));
+    expect(events.indexOf("account-check")).toBeLessThan(
+      events.indexOf(`switch:${candidate.mfId}`),
+    );
+    expect(mocks.switchPaseliChargeToTransfer).toHaveBeenCalledOnce();
+    expect(mocks.submitPaseliTransferTarget).toHaveBeenCalledOnce();
+    expect(mocks.isPaseliTransferTarget).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test("preflights PASELI source and destination accounts before changing an expense row", async () => {
+    const candidate = chargeCandidate({ type: "expense", isTransfer: false });
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
+    mocks.readPaseliChargeRowState.mockResolvedValue(switchableChargeState);
+    mocks.assertPaseliAccountsAvailable.mockRejectedValue(
+      new Error("Exactly one PASELI transfer destination must be available."),
+    );
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Exactly one PASELI transfer destination must be available.",
+    );
+
+    expect(mocks.assertPaseliAccountsAvailable).toHaveBeenCalledWith(page);
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test("queues a resolved database expense month but skips resolved transfer and manual months", async () => {
+    const databaseExpense = chargeCandidate({
+      mfId: "mf-expense",
+      date: "2025-03-12",
+      type: "expense",
+      isTransfer: false,
+    });
+    const databaseTransfer = chargeCandidate({
+      mfId: "mf-transfer",
+      date: "2025-01-12",
+      type: "transfer",
+      isTransfer: true,
+      accountId: null,
+      transferTargetAccountId: 2,
+    });
+    const manualRow = chargeCandidate({
+      mfId: "mf-manual",
+      date: "2025-02-12",
+      type: "expense",
+      isTransfer: false,
+    });
+    const resolvedTransferState = {
+      ...unresolvedChargeState,
+      isExcluded: true,
+      hasTransferTarget: true,
+    };
+    const states = new Map([
+      [databaseExpense.mfId, resolvedTransferState],
+      [databaseTransfer.mfId, resolvedTransferState],
+      [
+        manualRow.mfId,
+        {
+          ...switchableChargeState,
+          isManual: true,
+        },
+      ],
+    ]);
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-01-05"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([
+      databaseExpense,
+      databaseTransfer,
+      manualRow,
+    ]);
+    mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) =>
+      states.get(mfId as string),
+    );
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(mocks.registerCashFlowRefetchMonth.mock.calls.map(([, month]) => month)).toEqual([
+      "2025-03",
+    ]);
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+  });
+
+  test("queues the month of a candidate row missing from the screen", async () => {
+    const candidate = chargeCandidate({ type: "expense", isTransfer: false });
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([candidate]);
+    mocks.readPaseliChargeRowState.mockResolvedValue({
+      ...switchableChargeState,
+      found: false,
+      canSwitchToTransfer: false,
+    });
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    expect(mocks.registerCashFlowRefetchMonth).toHaveBeenCalledWith({}, "2025-03");
+    expect(mocks.switchPaseliChargeToTransfer).not.toHaveBeenCalled();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+  });
+
+  test("waits between changing two charge rows", async () => {
+    const first = chargeCandidate({ mfId: "mf-charge-a", type: "expense", isTransfer: false });
+    const second = chargeCandidate({ mfId: "mf-charge-b", type: "expense", isTransfer: false });
+    const unresolvedStates = new Map([
+      [first.mfId, switchableChargeState],
+      [second.mfId, switchableChargeState],
+    ]);
+    const timerSpy = vi.spyOn(globalThis, "setTimeout");
+    let activeTransferId = "";
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([first, second]);
+    mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) =>
+      unresolvedStates.get(mfId as string),
+    );
+    mocks.switchPaseliChargeToTransfer.mockImplementation(async (_page, mfId) => {
+      unresolvedStates.set(mfId as string, unresolvedChargeState);
+    });
+    mocks.openPaseliTransferEditor.mockImplementation(async (_page, mfId) => {
+      activeTransferId = mfId as string;
+    });
+    mocks.submitPaseliTransferTarget.mockImplementation(async () => {
+      unresolvedStates.set(activeTransferId, {
+        ...unresolvedChargeState,
+        hasTransferTarget: true,
+      });
+    });
+
+    await runPaseliPaymentImport(page, "http://crawlers.example");
+
+    const switchOrders = mocks.switchPaseliChargeToTransfer.mock.invocationCallOrder;
+    expect(switchOrders).toHaveLength(2);
+    expect(
+      timerSpy.mock.invocationCallOrder.some(
+        (order) => order > switchOrders[0]! && order < switchOrders[1]!,
+      ),
+    ).toBe(true);
+    expect(timerSpy).toHaveBeenCalledWith(expect.any(Function), 1000);
+  });
+
+  test("does not set a destination or continue after the type switch fails verification", async () => {
+    const first = chargeCandidate({ type: "expense", isTransfer: false });
+    const second = chargeCandidate({ mfId: "mf-charge-b", type: "expense", isTransfer: false });
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([first, second]);
+    mocks.readPaseliChargeRowState.mockResolvedValue(switchableChargeState);
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Money Forward did not switch a PASELI charge to an unresolved transfer.",
+    );
+
+    expect(mocks.switchPaseliChargeToTransfer).toHaveBeenCalledOnce();
+    expect(mocks.submitPaseliTransferTarget).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test("stops after a transfer destination fails verification", async () => {
+    const first = chargeCandidate();
+    const second = chargeCandidate({ mfId: "mf-charge-b" });
+    const resolvedState = { ...unresolvedChargeState, hasTransferTarget: true };
+    const states = new Map([
+      [first.mfId, unresolvedChargeState],
+      [second.mfId, unresolvedChargeState],
+    ]);
+    let activeTransferId = "";
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "ready",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([first, second]);
+    mocks.readPaseliChargeRowState.mockImplementation(async (_page, mfId) => {
+      return states.get(mfId as string);
+    });
+    mocks.openPaseliTransferEditor.mockImplementation(async (_page, mfId) => {
+      activeTransferId = mfId as string;
+    });
+    mocks.submitPaseliTransferTarget.mockImplementation(async () => {
+      states.set(activeTransferId, resolvedState);
+    });
+    mocks.isPaseliTransferTarget.mockResolvedValue(false);
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Money Forward did not save the PASELI transfer destination.",
+    );
+
+    expect(mocks.registerCashFlowRefetchMonth).toHaveBeenCalledWith({}, "2025-03");
+    expect(mocks.submitPaseliTransferTarget).toHaveBeenCalledOnce();
+    expect(mocks.openPaseliTransferEditor.mock.calls.map(([, mfId]) => mfId)).toEqual([
+      first.mfId,
+      first.mfId,
+    ]);
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   test("does not switch groups when the original group cannot be read", async () => {
@@ -352,7 +712,7 @@ describe("runPaseliPaymentImport", () => {
     });
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      /^PASELI payment confirmation failed for accounting month 2025-03 \(crawlers transaction ID: 1, matching rows: 0\)\.$/,
+      /^PASELI payment confirmation failed for accounting month 2025-03 \(0 matching rows\)\.$/,
     );
 
     expect(events.slice(-3)).toEqual(["submit:1", "pending:1", "goto"]);
@@ -387,7 +747,7 @@ describe("runPaseliPaymentImport", () => {
     ]);
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Check whether this payment is already recorded in Money Forward. If it was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
+      "1 PASELI payment(s) are awaiting confirmation for Money Forward accounting month 2025-03. Check whether the payments are already recorded in Money Forward. If a payment was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
     );
 
     expect(databaseMappings).toEqual([mappingFor(pendingPayment, null)]);
@@ -403,7 +763,7 @@ describe("runPaseliPaymentImport", () => {
     databaseMappings = [mappingFor(payment(1, "2025-03-12"), null)];
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Check whether this payment is already recorded in Money Forward. If it was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
+      "1 PASELI payment(s) are awaiting confirmation for Money Forward accounting month 2025-03. Check whether the payments are already recorded in Money Forward. If a payment was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
     );
 
     expect(mocks.submitPaseliPayment).not.toHaveBeenCalled();
@@ -476,7 +836,7 @@ describe("runPaseliPaymentImport", () => {
     databaseMappings = [mappingFor(awaitingPayment, null)];
 
     await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
-      "A PASELI payment is awaiting confirmation for Money Forward accounting month 2025-03 (crawlers transaction IDs: 1). Check whether this payment is already recorded in Money Forward. If it was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
+      "1 PASELI payment(s) are awaiting confirmation for Money Forward accounting month 2025-03. Check whether the payments are already recorded in Money Forward. If a payment was saved with a different date, amount, or content, edit that expense to match; add a matching expense only if the payment is not present.",
     );
 
     expect(mocks.submitPaseliPayment).not.toHaveBeenCalled();

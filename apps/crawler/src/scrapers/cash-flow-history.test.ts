@@ -5,6 +5,7 @@ import {
   extractCashFlowFromPage,
   isSupportedCashFlowAmount,
   parseDetailRow,
+  resolveCashFlowAccountFields,
   resolveCashFlowDate,
   resolveCashFlowPeriod,
   scrapeCashFlowHistory,
@@ -395,6 +396,60 @@ describe("scrapeCashFlowHistory", () => {
 });
 
 describe("parseDetailRow", () => {
+  test("振替先未設定の行では振替元を振替先として保存しない", async () => {
+    const missingElement = { count: vi.fn<() => Promise<number>>().mockResolvedValue(0) };
+    const accountCell = {
+      locator: vi
+        .fn<(selector: string) => Locator>()
+        .mockReturnValue(missingElement as unknown as Locator),
+      textContent: vi.fn<Locator["textContent"]>().mockResolvedValue("Card A"),
+    } as unknown as Locator;
+    const values = new Map([
+      [1, "03/12"],
+      [2, "PASELI Charge"],
+      [3, "-120"],
+      [5, ""],
+      [6, ""],
+    ]);
+    const cells = {
+      nth: vi.fn<(index: number) => Locator>((index) => {
+        if (index === 4) return accountCell;
+        return {
+          textContent: vi.fn<Locator["textContent"]>().mockResolvedValue(values.get(index) ?? ""),
+        } as unknown as Locator;
+      }),
+    } as unknown as Locator;
+    const unresolvedMarker = {
+      count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
+    } as unknown as Locator;
+    const pageLocator = vi.fn<(selector: string) => Locator>(() => unresolvedMarker);
+    const page = {
+      locator: pageLocator,
+    } as unknown as Page;
+    const rowLocator = vi
+      .fn<(selector: string) => Locator>()
+      .mockImplementation((selector) =>
+        selector === "td" ? cells : (missingElement as unknown as Locator),
+      );
+    const row = {
+      getAttribute: vi
+        .fn<Locator["getAttribute"]>()
+        .mockImplementation(async (name) =>
+          name === "id" ? "js-transaction-row-a" : name === "class" ? "" : null,
+        ),
+      locator: rowLocator,
+      page: vi.fn<() => Page>(() => page),
+    } as unknown as Locator;
+
+    await expect(parseDetailRow(row, 2026)).resolves.toMatchObject({
+      type: "transfer",
+      accountName: "Card A",
+      transferTarget: undefined,
+    });
+    expect(pageLocator).toHaveBeenCalledWith("#change_act_type_row-a");
+    expect(rowLocator).toHaveBeenCalledWith("td");
+  });
+
   test("正常に取得した空の内容欄を保持する", async () => {
     const missingChild = {
       count: vi.fn<() => Promise<number>>().mockResolvedValue(0),
@@ -418,11 +473,15 @@ describe("parseDetailRow", () => {
         } as unknown as Locator;
       }),
     } as unknown as Locator;
+    const page = {
+      locator: vi.fn<(selector: string) => Locator>(() => missingChild),
+    } as unknown as Page;
     const row = {
       getAttribute: vi
         .fn<Locator["getAttribute"]>()
         .mockImplementation(async (name) => (name === "id" ? "js-transaction-row-a" : "")),
       locator: vi.fn<(selector: string) => Locator>().mockReturnValue(cells),
+      page: vi.fn<() => Page>(() => page),
     } as unknown as Locator;
 
     await expect(parseDetailRow(row, 2026)).resolves.toMatchObject({ description: "" });
@@ -637,5 +696,31 @@ describe("parseDetailRow", () => {
     } as unknown as Locator;
 
     await expect(parseDetailRow(row, 2026)).rejects.toThrow("Incomplete cash flow transaction row");
+  });
+});
+
+describe("resolveCashFlowAccountFields", () => {
+  test("does not save the source account as the target while a transfer target is unresolved", () => {
+    expect(
+      resolveCashFlowAccountFields({
+        accountFrom: "Card A",
+        accountTo: "PASELI Wallet",
+        hasTransferBox: true,
+        isTransfer: true,
+        hasUnresolvedTransferTarget: true,
+      }),
+    ).toEqual({ accountName: "Card A", transferTarget: undefined });
+  });
+
+  test("uses the transfer box owner and partner when the transfer target is resolved", () => {
+    expect(
+      resolveCashFlowAccountFields({
+        accountFrom: "Card A",
+        accountTo: "PASELI Wallet",
+        hasTransferBox: true,
+        isTransfer: true,
+        hasUnresolvedTransferTarget: false,
+      }),
+    ).toEqual({ accountName: "PASELI Wallet", transferTarget: "Card A" });
   });
 });
