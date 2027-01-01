@@ -296,6 +296,81 @@ describe("runPaseliPaymentImport", () => {
     expect(goto).not.toHaveBeenCalled();
   });
 
+  test("does not open Money Forward when a failed crawl has no saved transactions", async () => {
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "failed",
+      transactions: [],
+      errorMessage: "The PASELI crawl failed. Re-register the PASELI cookie, then retry.",
+    });
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "The PASELI crawl failed. Re-register the PASELI cookie, then retry.",
+    );
+
+    expect(mocks.warn).not.toHaveBeenCalled();
+    expect(mocks.getDb).not.toHaveBeenCalled();
+    expect(mocks.createGroupScope).not.toHaveBeenCalled();
+    expect(goto).not.toHaveBeenCalled();
+  });
+
+  test("imports saved payments and charges before reporting a failed crawl", async () => {
+    const errorMessage = "The PASELI crawl failed. Check the crawler configuration, then retry.";
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "failed",
+      transactions: [payment(1, "2025-03-12"), { ...payment(2, "2025-03-13"), kind: "charge" }],
+      errorMessage,
+    });
+    mocks.warn.mockImplementation(() => events.push("crawl-warning"));
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      errorMessage,
+    );
+
+    expect(events[0]).toBe("crawl-warning");
+    expect(events).toContain("submit:1");
+    expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), "mf-1")]);
+    expect(mocks.getPaseliChargeCandidateRows).toHaveBeenCalledOnce();
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(errorMessage);
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test("keeps a payment registration error after warning about a failed crawl", async () => {
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "failed",
+      transactions: [payment(1, "2025-03-12")],
+      errorMessage: "The PASELI crawl failed. Re-register the PASELI cookie, then retry.",
+    });
+    mocks.submitPaseliPayment.mockRejectedValue(new Error("Could not submit a PASELI payment."));
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Could not submit a PASELI payment.",
+    );
+
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      "The PASELI crawl failed. Re-register the PASELI cookie, then retry.",
+    );
+    expect(mocks.getPaseliChargeCandidateRows).not.toHaveBeenCalled();
+  });
+
+  test("keeps a charge import error after warning about a failed crawl", async () => {
+    mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
+      status: "failed",
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+      errorMessage: "The PASELI crawl failed. Re-register the PASELI cookie, then retry.",
+    });
+    mocks.getPaseliChargeCandidateRows.mockResolvedValue([chargeCandidate()]);
+    mocks.readPaseliChargeRowState.mockRejectedValue(new Error("Could not read charge rows."));
+
+    await expect(runPaseliPaymentImport(page, "http://crawlers.example")).rejects.toThrow(
+      "Could not read charge rows.",
+    );
+
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      "The PASELI crawl failed. Re-register the PASELI cookie, then retry.",
+    );
+    expect(mocks.createGroupScope).toHaveBeenCalledOnce();
+  });
+
   test("does not open Money Forward when there are no unregistered payments", async () => {
     mocks.crawlAndReadPaseliTransactions.mockResolvedValue({
       status: "ready",

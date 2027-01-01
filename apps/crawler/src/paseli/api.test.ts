@@ -105,7 +105,7 @@ describe("crawlAndReadPaseliTransactions", () => {
       expectedMessage: "The PASELI crawl failed. Check the crawler configuration, then retry.",
     },
   ])(
-    "classifies crawl failure message prefix $sourceMessage",
+    "reads saved history after crawl failure with message prefix $sourceMessage",
     async ({ sourceMessage, expectedMessage }) => {
       const fetcher = vi
         .fn<typeof fetch>()
@@ -121,14 +121,44 @@ describe("crawlAndReadPaseliTransactions", () => {
             }),
             { status: 200 },
           ),
+        )
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              transactions: [
+                {
+                  id: 21,
+                  date: "2025-01-12",
+                  kind: "payment",
+                  description: "Service A",
+                  amount: 120,
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
         );
 
-      const error = await crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", {
-        fetcher,
-      }).catch((caught: unknown) => caught);
-      expect(error).toBeInstanceOf(Error);
-      expect((error as Error).message).toBe(expectedMessage);
-      expect((error as Error).message).not.toContain("private");
+      await expect(
+        crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+      ).resolves.toEqual({
+        status: "failed",
+        transactions: [
+          {
+            id: 21,
+            date: "2025-01-12",
+            kind: "payment",
+            description: "Service A",
+            amount: 120,
+          },
+        ],
+        errorMessage: expectedMessage,
+      });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      const transactionsUrl = fetcher.mock.calls[2]?.[0];
+      expect(transactionsUrl).toBeInstanceOf(URL);
+      expect((transactionsUrl as URL).pathname).toBe("/api/paseli/transactions");
+      expect(expectedMessage).not.toContain("private");
     },
   );
 
@@ -190,6 +220,30 @@ describe("crawlAndReadPaseliTransactions", () => {
       )
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ runId: 11, status: "success" }), { status: 200 }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 502 }));
+
+    await expect(
+      crawlAndReadPaseliTransactions("http://crawlers.example", "2025-01-01", { fetcher }),
+    ).rejects.toThrow("The crawlers API could not read PASELI transactions (HTTP 502).");
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  test("keeps the saved-history read error when a failed crawl has no readable history", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ runId: 11, status: "queued" }), { status: 202 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            runId: 11,
+            status: "failure",
+            error: { message: "auth_failed: private auth detail" },
+          }),
+          { status: 200 },
+        ),
       )
       .mockResolvedValueOnce(new Response(null, { status: 502 }));
 
