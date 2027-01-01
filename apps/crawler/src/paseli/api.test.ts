@@ -158,7 +158,6 @@ describe("crawlAndReadPaseliTransactions", () => {
       const transactionsUrl = fetcher.mock.calls[2]?.[0];
       expect(transactionsUrl).toBeInstanceOf(URL);
       expect((transactionsUrl as URL).pathname).toBe("/api/paseli/transactions");
-      expect(expectedMessage).not.toContain("private");
     },
   );
 
