@@ -43,11 +43,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [crawler, web]
+        app: [crawler, web, mcp]
     steps:
       - uses: actions/checkout@v7.0.1
-      - run: cp .env.example .env
-      - run: docker compose build ${{ matrix.app }}
+      - if: matrix.app != 'mcp'
+        run: cp .env.example .env
+      - if: matrix.app != 'mcp'
+        run: docker compose build ${{ matrix.app }}
+      - if: matrix.app == 'mcp'
+        run: docker build -f docker/mcp/Dockerfile -t mf-dashboard-mcp .
   build-e2e-web:
     runs-on: ubuntu-latest
     env:
