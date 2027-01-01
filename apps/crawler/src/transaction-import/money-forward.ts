@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
 import type { ImportedTransaction } from "./api.js";
-import { containsAccount, type ImportedChargeRowState } from "./transfer.js";
+import { containsAccount, normalizeAccountName, type ImportedChargeRowState } from "./transfer.js";
 
 export interface AccountOption {
   value: string;
@@ -28,13 +28,9 @@ async function readSpendingSourceOptions(page: Page): Promise<AccountOption[]> {
   return accountOptions;
 }
 
-function normalizeAccount(value: string): string {
-  return value.normalize("NFKC").trim().toLowerCase();
-}
-
 function startsWithAccountName(label: string, account: string): boolean {
-  const normalizedLabel = normalizeAccount(label);
-  const normalizedAccount = normalizeAccount(account);
+  const normalizedLabel = normalizeAccountName(label);
+  const normalizedAccount = normalizeAccountName(account);
   return (
     normalizedLabel.startsWith(normalizedAccount) &&
     normalizedLabel.slice(normalizedAccount.length).trimStart().startsWith("(")
@@ -304,15 +300,15 @@ export async function isImportedTransferTarget(
   account: string,
 ): Promise<boolean> {
   try {
-    return await page.evaluate((id) => {
+    const text = await page.evaluate((id) => {
       const row = document.querySelector<HTMLElement>(`#js-transaction-${CSS.escape(id)}`);
       const target = row?.querySelector(".transfer_account_box");
-      if (!row || !target) return false;
-      return (
-        !document.querySelector(`#change_act_type_${CSS.escape(id)}`) &&
-        containsAccount(target.textContent ?? "", account)
-      );
+      if (!row || !target || document.querySelector(`#change_act_type_${CSS.escape(id)}`)) {
+        return null;
+      }
+      return target.textContent ?? "";
     }, mfId);
+    return text !== null && containsAccount(text, account);
   } catch {
     throw new Error("Could not verify the Money Forward transfer destination.");
   }

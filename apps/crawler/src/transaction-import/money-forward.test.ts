@@ -2,6 +2,7 @@ import type { Page } from "playwright";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   assertImportedAccountOptionsAvailable,
+  isImportedTransferTarget,
   selectImportedAccountHash,
   selectImportedTransferAccountHash,
   switchImportedChargeToTransfer,
@@ -143,6 +144,30 @@ describe("selectImportedTransferAccountHash", () => {
         "Example Pay",
       ),
     ).toThrow(expected);
+  });
+});
+
+describe("isImportedTransferTarget", () => {
+  test("checks the target text outside the serialized browser callback", async () => {
+    const target = { textContent: "Ｅｘａｍｐｌｅ　Ｐａｙ Wallet" };
+    const row = { querySelector: vi.fn(() => target) };
+    vi.stubGlobal("CSS", { escape: (value: string) => value });
+    vi.stubGlobal("document", {
+      querySelector: vi.fn((selector: string) =>
+        selector === "#change_act_type_mf-a" ? null : row,
+      ),
+    });
+    const page = {
+      evaluate: async (callback: (id: string) => string | null, id: string) => {
+        const serializedCallback = new Function("id", `return (${callback.toString()})(id);`) as (
+          value: string,
+        ) => string | null;
+        return serializedCallback(id);
+      },
+    } as unknown as Page;
+
+    await expect(isImportedTransferTarget(page, "mf-a", "Example Pay")).resolves.toBe(true);
+    await expect(isImportedTransferTarget(page, "mf-a", "Different Pay")).resolves.toBe(false);
   });
 });
 

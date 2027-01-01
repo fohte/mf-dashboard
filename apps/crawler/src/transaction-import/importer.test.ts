@@ -343,8 +343,9 @@ describe("runImportedPaymentImport", () => {
       errorMessage,
     );
 
-    expect(events.at(-1)).toBe("crawl-warning");
+    expect(events[0]).toBe("crawl-warning");
     expect(events).toContain("submit:1");
+    expect(events.indexOf("crawl-warning")).toBeLessThan(events.indexOf("submit:1"));
     expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), "mf-1")]);
     expect(mocks.getImportedChargeCandidateRows).toHaveBeenCalledOnce();
     expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(errorMessage);
@@ -363,7 +364,9 @@ describe("runImportedPaymentImport", () => {
       "Could not submit a source payment.",
     );
 
-    expect(mocks.warn).not.toHaveBeenCalled();
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      "Could not refresh source data. Check the source configuration and retry.",
+    );
     expect(mocks.getImportedChargeCandidateRows).not.toHaveBeenCalled();
   });
 
@@ -380,7 +383,9 @@ describe("runImportedPaymentImport", () => {
       "Could not read charge rows.",
     );
 
-    expect(mocks.warn).not.toHaveBeenCalled();
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      "Could not refresh source data. Check the source configuration and retry.",
+    );
     expect(mocks.createGroupScope).toHaveBeenCalledOnce();
   });
 

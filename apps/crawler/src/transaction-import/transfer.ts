@@ -11,9 +11,12 @@ export interface ImportedChargeRowState {
 
 export type ImportedChargeAction = "skip" | "switch-and-set-target" | "set-target" | "already-set";
 
+export function normalizeAccountName(value: string): string {
+  return value.normalize("NFKC").trim().toLowerCase();
+}
+
 export function containsAccount(text: string, account: string): boolean {
-  const normalizedAccount = account.normalize("NFKC").trim().toLowerCase();
-  return text.normalize("NFKC").toLowerCase().includes(normalizedAccount);
+  return normalizeAccountName(text).includes(normalizeAccountName(account));
 }
 
 export function selectImportedChargeCandidates(

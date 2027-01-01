@@ -53,6 +53,26 @@ describe("fetchImportedTransactions", () => {
     ).rejects.toThrow("HTTP 201");
   });
 
+  test("rejects an invalid endpoint URL without making a request", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+
+    await expect(fetchImportedTransactions("not a URL", "2026-01-01", { fetcher })).rejects.toThrow(
+      "TRANSACTION_IMPORT_URL is not a valid URL.",
+    );
+
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  test("hides request errors from the configured endpoint", async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new Error("https://example.test/private?token=secret"));
+
+    await expect(
+      fetchImportedTransactions("https://example.test/import", "2026-01-01", { fetcher }),
+    ).rejects.toThrow("Could not reach the transaction import endpoint.");
+  });
+
   test.each([
     { ...validResponse, account: "" },
     { ...validResponse, refreshError: 1 },

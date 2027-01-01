@@ -18,6 +18,10 @@ describe("imported payments migration", () => {
         sql: `INSERT INTO \`${tableName}\` VALUES (?, ?, ?, ?, ?, ?, ?)`,
         args: [17, "mf-test-transaction", "2026-01-10", "Example Shop", 500, "created", "updated"],
       });
+      await client.execute({
+        sql: `INSERT INTO \`${tableName}\` VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [18, null, "2026-01-11", "Example Market", 750, "created-2", "updated-2"],
+      });
 
       const migration = await readFile(
         new URL("../drizzle/0008_rename_imported_payments.sql", import.meta.url),
@@ -35,6 +39,15 @@ describe("imported payments migration", () => {
           payment_amount: 500,
           created_at: "created",
           updated_at: "updated",
+        },
+        {
+          source_transaction_id: 18,
+          money_forward_transaction_id: null,
+          payment_date: "2026-01-11",
+          payment_description: "Example Market",
+          payment_amount: 750,
+          created_at: "created-2",
+          updated_at: "updated-2",
         },
       ]);
     } finally {

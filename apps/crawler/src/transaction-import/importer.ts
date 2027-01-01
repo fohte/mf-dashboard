@@ -565,10 +565,10 @@ export async function runImportedPaymentImport(
 
   const historyRange = getImportedHistoryRange();
   const result = await fetchImportedTransactions(configuredApiUrl, historyRange.from);
+  if (result.refreshError) warn(result.refreshError);
   await importIntoMoneyForward(page, result.transactions, result.account, historyRange);
   await importImportedCharges(page, result.transactions, result.account, historyRange);
   if (result.refreshError) {
-    warn(result.refreshError);
     throw new Error(result.refreshError);
   }
 }

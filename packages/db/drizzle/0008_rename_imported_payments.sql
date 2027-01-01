@@ -1,7 +1,32 @@
-ALTER TABLE `paseli_payments` RENAME TO `imported_payments`;
+CREATE TABLE `imported_payments` (
+	`source_transaction_id` integer PRIMARY KEY NOT NULL,
+	`money_forward_transaction_id` text,
+	`payment_date` text NOT NULL,
+	`payment_description` text NOT NULL,
+	`payment_amount` integer NOT NULL,
+	`created_at` text NOT NULL,
+	`updated_at` text NOT NULL
+);
 --> statement-breakpoint
-ALTER TABLE `imported_payments` RENAME COLUMN `crawlers_transaction_id` TO `source_transaction_id`;
+INSERT INTO `imported_payments` (
+	`source_transaction_id`,
+	`money_forward_transaction_id`,
+	`payment_date`,
+	`payment_description`,
+	`payment_amount`,
+	`created_at`,
+	`updated_at`
+)
+SELECT
+	`crawlers_transaction_id`,
+	`money_forward_transaction_id`,
+	`payment_date`,
+	`payment_description`,
+	`payment_amount`,
+	`created_at`,
+	`updated_at`
+FROM `paseli_payments`;
 --> statement-breakpoint
-DROP INDEX `paseli_payments_money_forward_transaction_id_unique`;
+DROP TABLE `paseli_payments`;
 --> statement-breakpoint
 CREATE UNIQUE INDEX `imported_payments_money_forward_transaction_id_unique` ON `imported_payments` (`money_forward_transaction_id`);
