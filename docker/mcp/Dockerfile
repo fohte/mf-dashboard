@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:26.13.0-bookworm-slim AS builder
+FROM node:26.15.0-bookworm-slim AS builder
 WORKDIR /app
 ENV PNPM_HOME=/pnpm \
     COREPACK_HOME=/pnpm/corepack \
@@ -28,7 +28,7 @@ RUN pnpm --filter "@mf-dashboard/mcp" build \
     && pnpm --filter "@mf-dashboard/mcp" --prod deploy --ignore-scripts /out \
     && cp apps/mcp/dist/index.cjs /out/dist/index.cjs
 
-FROM node:26.13.0-bookworm-slim AS runner
+FROM node:26.15.0-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=builder --chown=node:node /out/ ./
