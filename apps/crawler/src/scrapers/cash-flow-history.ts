@@ -50,8 +50,21 @@ export async function verifyCashFlowRowsComplete(
   if (detailCount > 0) return;
 
   const hasCsvLink = (await page.locator("a[href*='/cf/csv']").count()) > 0;
-  if (hasCsvLink || totals.some((total) => total !== 0)) {
-    throw new Error("Could not verify an explicit empty cash flow period");
+  if (totals.some((total) => total !== 0)) {
+    throw new Error(
+      "Could not verify an explicit empty cash flow period: summary totals are nonzero",
+    );
+  }
+  if (hasCsvLink) {
+    const visibleEmptyMessageCount = await page
+      .locator("text=収入・支出履歴がありません")
+      .filter({ visible: true })
+      .count();
+    if (visibleEmptyMessageCount === 0) {
+      throw new Error(
+        "Could not verify an explicit empty cash flow period: empty cash flow message is not visible",
+      );
+    }
   }
 }
 
