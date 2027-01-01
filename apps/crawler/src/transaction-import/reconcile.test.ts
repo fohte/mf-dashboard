@@ -1,16 +1,16 @@
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import { describe, expect, test } from "vitest";
-import type { PaseliTransaction } from "./api.js";
+import type { ImportedTransaction } from "./api.js";
 import {
-  findNewPaseliPaymentRow,
-  groupPaseliPayments,
-  isMatchingPaseliExpense,
-  normalizePaseliDescription,
-  planPaseliRegistrations,
-  selectUnregisteredPaseliPayments,
+  findNewImportedPaymentRow,
+  groupImportedPayments,
+  isMatchingImportedExpense,
+  normalizeImportedDescription,
+  planImportedRegistrations,
+  selectUnregisteredImportedPayments,
 } from "./reconcile.js";
 
-function payment(id: number, options: Partial<PaseliTransaction> = {}): PaseliTransaction {
+function payment(id: number, options: Partial<ImportedTransaction> = {}): ImportedTransaction {
   return {
     id,
     date: "2025-02-12",
@@ -36,9 +36,9 @@ function cashFlowItem(mfId: string, options: Partial<CashFlowItem> = {}): CashFl
   };
 }
 
-describe("PASELI payment reconciliation", () => {
+describe("source payment reconciliation", () => {
   test("ignores charges, old payments, and IDs that are already recorded", () => {
-    const result = selectUnregisteredPaseliPayments(
+    const result = selectUnregisteredImportedPayments(
       [payment(1), payment(2, { kind: "charge" }), payment(3, { date: "2024-12-31" }), payment(4)],
       new Set([1]),
       "2025-01-01",
@@ -48,9 +48,9 @@ describe("PASELI payment reconciliation", () => {
   });
 
   test("uses NFKC and ignores whitespace when matching descriptions", () => {
-    expect(normalizePaseliDescription(" Ｓｅｒｖｉｃｅ　A \t B ")).toBe("ServiceAB");
+    expect(normalizeImportedDescription(" Ｓｅｒｖｉｃｅ　A \t B ")).toBe("ServiceAB");
     expect(
-      isMatchingPaseliExpense(
+      isMatchingImportedExpense(
         cashFlowItem("mf-a", { description: "Ｓｅｒｖｉｃｅ　A" }),
         payment(1, { description: "Service A" }),
       ),
@@ -59,20 +59,24 @@ describe("PASELI payment reconciliation", () => {
 
   test("matches the specified fields regardless of the account name", () => {
     expect(
-      isMatchingPaseliExpense(cashFlowItem("mf-a", { accountName: "Account A" }), payment(1)),
+      isMatchingImportedExpense(cashFlowItem("mf-a", { accountName: "Account A" }), payment(1)),
     ).toBe(true);
   });
 
   test("does not match income or transfer rows", () => {
     const source = payment(1);
 
-    expect(isMatchingPaseliExpense(cashFlowItem("mf-a", { type: "income" }), source)).toBe(false);
-    expect(isMatchingPaseliExpense(cashFlowItem("mf-b", { type: "transfer" }), source)).toBe(false);
-    expect(isMatchingPaseliExpense(cashFlowItem("mf-c", { isTransfer: true }), source)).toBe(false);
+    expect(isMatchingImportedExpense(cashFlowItem("mf-a", { type: "income" }), source)).toBe(false);
+    expect(isMatchingImportedExpense(cashFlowItem("mf-b", { type: "transfer" }), source)).toBe(
+      false,
+    );
+    expect(isMatchingImportedExpense(cashFlowItem("mf-c", { isTransfer: true }), source)).toBe(
+      false,
+    );
   });
 
   test("maps existing rows to source payments and registers only the shortfall", () => {
-    const result = planPaseliRegistrations(
+    const result = planImportedRegistrations(
       [payment(1), payment(2), payment(3)],
       [cashFlowItem("mf-a")],
       new Set(),
@@ -80,7 +84,7 @@ describe("PASELI payment reconciliation", () => {
 
     expect(result.mappings).toEqual([
       {
-        crawlersTransactionId: 1,
+        sourceTransactionId: 1,
         moneyForwardTransactionId: "mf-a",
         paymentDate: "2025-02-12",
         paymentDescription: "Service A",
@@ -91,7 +95,7 @@ describe("PASELI payment reconciliation", () => {
   });
 
   test("maps only the required number of matching rows and ignores excess rows", () => {
-    const result = planPaseliRegistrations(
+    const result = planImportedRegistrations(
       [payment(1), payment(2)],
       [cashFlowItem("mf-c"), cashFlowItem("mf-a"), cashFlowItem("mf-b")],
       new Set(),
@@ -99,14 +103,14 @@ describe("PASELI payment reconciliation", () => {
 
     expect(result.mappings).toEqual([
       {
-        crawlersTransactionId: 1,
+        sourceTransactionId: 1,
         moneyForwardTransactionId: "mf-a",
         paymentDate: "2025-02-12",
         paymentDescription: "Service A",
         paymentAmount: 120,
       },
       {
-        crawlersTransactionId: 2,
+        sourceTransactionId: 2,
         moneyForwardTransactionId: "mf-b",
         paymentDate: "2025-02-12",
         paymentDescription: "Service A",
@@ -117,7 +121,7 @@ describe("PASELI payment reconciliation", () => {
   });
 
   test("does not reuse a row already mapped to another source payment", () => {
-    const result = planPaseliRegistrations(
+    const result = planImportedRegistrations(
       [payment(2)],
       [cashFlowItem("mf-a"), cashFlowItem("mf-b")],
       new Set(["mf-a"]),
@@ -125,7 +129,7 @@ describe("PASELI payment reconciliation", () => {
 
     expect(result.mappings).toEqual([
       {
-        crawlersTransactionId: 2,
+        sourceTransactionId: 2,
         moneyForwardTransactionId: "mf-b",
         paymentDate: "2025-02-12",
         paymentDescription: "Service A",
@@ -136,8 +140,8 @@ describe("PASELI payment reconciliation", () => {
   });
 
   test("maps identical payments to distinct Money Forward rows", () => {
-    const groups = groupPaseliPayments([payment(1), payment(2)]);
-    const result = planPaseliRegistrations(
+    const groups = groupImportedPayments([payment(1), payment(2)]);
+    const result = planImportedRegistrations(
       groups.flatMap((group) => group.payments),
       [cashFlowItem("mf-b"), cashFlowItem("mf-a")],
       new Set(),
@@ -145,14 +149,14 @@ describe("PASELI payment reconciliation", () => {
 
     expect(result.mappings).toEqual([
       {
-        crawlersTransactionId: 1,
+        sourceTransactionId: 1,
         moneyForwardTransactionId: "mf-a",
         paymentDate: "2025-02-12",
         paymentDescription: "Service A",
         paymentAmount: 120,
       },
       {
-        crawlersTransactionId: 2,
+        sourceTransactionId: 2,
         moneyForwardTransactionId: "mf-b",
         paymentDate: "2025-02-12",
         paymentDescription: "Service A",
@@ -163,7 +167,7 @@ describe("PASELI payment reconciliation", () => {
 
   test("confirms a new expense by ID, date, and amount when Money Forward changed its content", () => {
     expect(
-      findNewPaseliPaymentRow(
+      findNewImportedPaymentRow(
         new Set(["mf-before"]),
         [cashFlowItem("mf-before"), cashFlowItem("mf-new", { description: "Changed text" })],
         payment(1),
@@ -173,7 +177,7 @@ describe("PASELI payment reconciliation", () => {
   });
 
   test("keeps a pending payment unresolved when only its date and amount match", () => {
-    const result = planPaseliRegistrations(
+    const result = planImportedRegistrations(
       [payment(1)],
       [cashFlowItem("mf-edited", { description: "Changed text" })],
       new Set(),
@@ -184,7 +188,7 @@ describe("PASELI payment reconciliation", () => {
   });
 
   test("does not guess when several unmatched rows share the pending date and amount", () => {
-    const result = planPaseliRegistrations(
+    const result = planImportedRegistrations(
       [payment(1)],
       [
         cashFlowItem("mf-a", { description: "Edited A" }),
@@ -198,17 +202,17 @@ describe("PASELI payment reconciliation", () => {
   });
 
   test("fails verification unless exactly one new matching expense exists", () => {
-    expect(() => findNewPaseliPaymentRow(new Set(), [], payment(1), "2025-02")).toThrow(
-      "PASELI payment confirmation failed for accounting month 2025-02 (0 matching rows).",
+    expect(() => findNewImportedPaymentRow(new Set(), [], payment(1), "2025-02")).toThrow(
+      "source payment confirmation failed for accounting month 2025-02 (0 matching rows).",
     );
     expect(() =>
-      findNewPaseliPaymentRow(
+      findNewImportedPaymentRow(
         new Set(),
         [cashFlowItem("mf-a"), cashFlowItem("mf-b")],
         payment(1),
         "2025-02",
       ),
-    ).toThrow("PASELI payment confirmation failed for accounting month 2025-02 (2 matching rows).");
+    ).toThrow("source payment confirmation failed for accounting month 2025-02 (2 matching rows).");
   });
 
   test.each([
@@ -219,7 +223,7 @@ describe("PASELI payment reconciliation", () => {
     { description: "transfer flag", item: { isTransfer: true } },
   ])("ignores a new expense candidate with $description", ({ item }) => {
     expect(() =>
-      findNewPaseliPaymentRow(new Set(), [cashFlowItem("mf-other", item)], payment(1), "2025-02"),
+      findNewImportedPaymentRow(new Set(), [cashFlowItem("mf-other", item)], payment(1), "2025-02"),
     ).toThrow(/0 matching rows/);
   });
 });

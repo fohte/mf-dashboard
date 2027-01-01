@@ -1,6 +1,6 @@
-import type { PaseliChargeCandidateRow } from "@mf-dashboard/db/repository/transactions";
+import type { ImportedChargeCandidateRow } from "@mf-dashboard/db/repository/transactions";
 
-export interface PaseliChargeRowState {
+export interface ImportedChargeRowState {
   found: boolean;
   isManual: boolean;
   isExcluded: boolean;
@@ -9,20 +9,25 @@ export interface PaseliChargeRowState {
   canSwitchToTransfer: boolean;
 }
 
-export type PaseliChargeAction = "skip" | "switch-and-set-target" | "set-target" | "already-set";
+export type ImportedChargeAction = "skip" | "switch-and-set-target" | "set-target" | "already-set";
 
-export function containsPaseli(text: string): boolean {
-  return text.normalize("NFKC").toLowerCase().includes("paseli");
+export function normalizeAccountName(value: string): string {
+  return value.normalize("NFKC").trim().toLowerCase();
 }
 
-export function selectPaseliChargeCandidates(
-  rows: readonly PaseliChargeCandidateRow[],
+export function containsAccount(text: string, account: string): boolean {
+  return normalizeAccountName(text).includes(normalizeAccountName(account));
+}
+
+export function selectImportedChargeCandidates(
+  rows: readonly ImportedChargeCandidateRow[],
   fromDate: string,
   oldestHistoryDate: string,
-): PaseliChargeCandidateRow[] {
+  account: string,
+): ImportedChargeCandidateRow[] {
   const oldestDate = fromDate > oldestHistoryDate ? fromDate : oldestHistoryDate;
   return rows.filter((row) => {
-    if (row.date < oldestDate || !row.description || !containsPaseli(row.description)) {
+    if (row.date < oldestDate || !row.description || !containsAccount(row.description, account)) {
       return false;
     }
 
@@ -38,12 +43,12 @@ export function selectPaseliChargeCandidates(
       !row.isExcludedFromCalculation &&
       row.accountId !== null &&
       row.accountName !== null &&
-      !containsPaseli(row.accountName)
+      !containsAccount(row.accountName, account)
     );
   });
 }
 
-export function getPaseliChargeAction(state: PaseliChargeRowState): PaseliChargeAction {
+export function getImportedChargeAction(state: ImportedChargeRowState): ImportedChargeAction {
   if (!state.found || state.isManual) return "skip";
   if (state.isTransfer) return state.hasTransferTarget ? "already-set" : "set-target";
   if (state.isExcluded) return "skip";

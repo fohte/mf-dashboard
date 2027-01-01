@@ -1,12 +1,14 @@
+import { runInNewContext } from "node:vm";
 import type { Page } from "playwright";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-  assertPaseliAccountOptionsAvailable,
-  selectPaseliAccountHash,
-  selectPaseliTransferAccountHash,
-  switchPaseliChargeToTransfer,
-  submitPaseliTransferTarget,
-  submitPaseliPayment,
+  assertImportedAccountOptionsAvailable,
+  isImportedTransferTarget,
+  selectImportedAccountHash,
+  selectImportedTransferAccountHash,
+  switchImportedChargeToTransfer,
+  submitImportedTransferTarget,
+  submitImportedPayment,
 } from "./money-forward.js";
 
 afterEach(() => {
@@ -54,75 +56,122 @@ function mockLocator(overrides: Partial<MockLocator> = {}): MockLocator {
   };
 }
 
-describe("selectPaseliAccountHash", () => {
-  test("returns the only PASELI account option", () => {
+describe("selectImportedAccountHash", () => {
+  test("matches the configured account name literally", () => {
     expect(
-      selectPaseliAccountHash([
-        { value: "0", label: "なし" },
-        { value: "account-a", label: "PASELI   (1,200円)" },
-      ]),
+      selectImportedAccountHash(
+        [
+          { value: "0", label: "なし" },
+          { value: "account-a", label: "Example.* Pay   (1,200円)" },
+        ],
+        "Example.* Pay",
+      ),
     ).toBe("account-a");
   });
 
   test("matches fullwidth labels and ignores letter case", () => {
     expect(
-      selectPaseliAccountHash([{ value: "account-a", label: "ｐａｓｅｌｉ　（1，200円）" }]),
+      selectImportedAccountHash(
+        [{ value: "account-a", label: "ｅｘａｍｐｌｅ　ｐａｙ　（1，200円）" }],
+        "EXAMPLE PAY",
+      ),
     ).toBe("account-a");
   });
 
-  test("fails when the PASELI account is missing or ambiguous", () => {
-    expect(() => selectPaseliAccountHash([{ value: "0", label: "なし" }])).toThrow(
-      "Exactly one PASELI account must be available as a spending source.",
+  test("fails when the source account is missing or ambiguous", () => {
+    expect(() => selectImportedAccountHash([{ value: "0", label: "なし" }], "Example Pay")).toThrow(
+      "Exactly one source account must be available as a spending source.",
     );
     expect(() =>
-      selectPaseliAccountHash([
-        { value: "account-a", label: "PASELI (1,200円)" },
-        { value: "account-b", label: "PASELI (2,400円)" },
-      ]),
-    ).toThrow("Exactly one PASELI account must be available as a spending source.");
+      selectImportedAccountHash(
+        [
+          { value: "account-a", label: "Example Pay (1,200円)" },
+          { value: "account-b", label: "Example Pay (2,400円)" },
+        ],
+        "Example Pay",
+      ),
+    ).toThrow("Exactly one source account must be available as a spending source.");
   });
 
   test("also requires a unique transfer destination before a charge can be changed", () => {
     expect(() =>
-      assertPaseliAccountOptionsAvailable([
-        { value: "account-a", label: "PASELI (1,200円)" },
-        { value: "account-b", label: "PASELI Wallet" },
-      ]),
-    ).toThrow("Exactly one PASELI transfer destination must be available.");
+      assertImportedAccountOptionsAvailable(
+        [
+          { value: "account-a", label: "Example Pay (1,200円)" },
+          { value: "account-b", label: "Example Pay Wallet" },
+        ],
+        "Example Pay",
+      ),
+    ).toThrow("Exactly one source transfer destination must be available.");
   });
 });
 
-describe("selectPaseliTransferAccountHash", () => {
-  test("returns the only normalized PASELI transfer destination", () => {
+describe("selectImportedTransferAccountHash", () => {
+  test("returns the only normalized source transfer destination", () => {
     expect(
-      selectPaseliTransferAccountHash([
-        { value: "0", label: "None" },
-        { value: "account-a", label: "ｐａｓｅｌｉ Wallet" },
-      ]),
+      selectImportedTransferAccountHash(
+        [
+          { value: "0", label: "None" },
+          { value: "account-a", label: "Ｅｘａｍｐｌｅ　Ｐａｙ Wallet" },
+        ],
+        "Example Pay",
+      ),
     ).toBe("account-a");
   });
 
   test("fails when the destination is missing, ambiguous, or has no usable value", () => {
-    const expected = "Exactly one PASELI transfer destination must be available.";
-    expect(() => selectPaseliTransferAccountHash([{ value: "0", label: "None" }])).toThrow(
-      expected,
-    );
+    const expected = "Exactly one source transfer destination must be available.";
     expect(() =>
-      selectPaseliTransferAccountHash([
-        { value: "account-a", label: "PASELI Wallet A" },
-        { value: "account-b", label: "PASELI Wallet B" },
-      ]),
+      selectImportedTransferAccountHash([{ value: "0", label: "None" }], "Example Pay"),
     ).toThrow(expected);
-    expect(() => selectPaseliTransferAccountHash([{ value: "", label: "PASELI Wallet" }])).toThrow(
-      expected,
-    );
-    expect(() => selectPaseliTransferAccountHash([{ value: "0", label: "PASELI Wallet" }])).toThrow(
-      expected,
-    );
+    expect(() =>
+      selectImportedTransferAccountHash(
+        [
+          { value: "account-a", label: "Example Pay Wallet A" },
+          { value: "account-b", label: "Example Pay Wallet B" },
+        ],
+        "Example Pay",
+      ),
+    ).toThrow(expected);
+    expect(() =>
+      selectImportedTransferAccountHash(
+        [{ value: "", label: "Example Pay Wallet" }],
+        "Example Pay",
+      ),
+    ).toThrow(expected);
+    expect(() =>
+      selectImportedTransferAccountHash(
+        [{ value: "0", label: "Example Pay Wallet" }],
+        "Example Pay",
+      ),
+    ).toThrow(expected);
   });
 });
 
-describe("submitPaseliTransferTarget", () => {
+describe("isImportedTransferTarget", () => {
+  test("checks the target text outside the serialized browser callback", async () => {
+    const target = { textContent: "Ｅｘａｍｐｌｅ　Ｐａｙ Wallet" };
+    const row = { querySelector: (_selector: string) => target };
+    const browserCSS = { escape: (value: string) => value };
+    const browserDocument = {
+      querySelector: (selector: string) => (selector === "#change_act_type_mf-a" ? null : row),
+    };
+    const page = {
+      evaluate: async (callback: (id: string) => string | null, id: string) => {
+        return runInNewContext(`(${callback.toString()})(id)`, {
+          id,
+          CSS: browserCSS,
+          document: browserDocument,
+        }) as string | null;
+      },
+    } as unknown as Page;
+
+    await expect(isImportedTransferTarget(page, "mf-a", "Example Pay")).resolves.toBe(true);
+    await expect(isImportedTransferTarget(page, "mf-a", "Different Pay")).resolves.toBe(false);
+  });
+});
+
+describe("submitImportedTransferTarget", () => {
   test("waits for transfer options and destination save responses", async () => {
     const events: string[] = [];
     const responses = [
@@ -172,7 +221,7 @@ describe("submitPaseliTransferTarget", () => {
       },
     } as unknown as Page;
 
-    await submitPaseliTransferTarget(page, "account-a");
+    await submitImportedTransferTarget(page, "account-a");
 
     expect(waitForResponse).toHaveBeenCalledTimes(2);
     expect(events).toEqual([
@@ -204,7 +253,7 @@ describe("submitPaseliTransferTarget", () => {
     const waitForTimeout = vi.fn<(milliseconds: number) => Promise<void>>(async () => undefined);
     const page = { waitForResponse, locator, waitForTimeout } as unknown as Page;
 
-    await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
+    await expect(submitImportedTransferTarget(page, "account-a")).rejects.toThrow(
       "Money Forward transfer destination options response did not finish.",
     );
 
@@ -228,7 +277,7 @@ describe("submitPaseliTransferTarget", () => {
       waitForTimeout: async () => undefined,
     } as unknown as Page;
 
-    await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
+    await expect(submitImportedTransferTarget(page, "account-a")).rejects.toThrow(
       "Money Forward rejected transfer destination options (HTTP 503).",
     );
 
@@ -252,14 +301,14 @@ describe("submitPaseliTransferTarget", () => {
       waitForTimeout: async () => undefined,
     } as unknown as Page;
 
-    await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
+    await expect(submitImportedTransferTarget(page, "account-a")).rejects.toThrow(
       "Money Forward rejected the transfer destination (HTTP 422).",
     );
     expect(waitForResponse).toHaveBeenCalledTimes(2);
   });
 });
 
-describe("switchPaseliChargeToTransfer", () => {
+describe("switchImportedChargeToTransfer", () => {
   test("uses the enable link and reports a rejected type change", async () => {
     const selectors: string[] = [];
     const waitForResponse = vi.fn<WaitForResponseMock>(
@@ -281,7 +330,7 @@ describe("switchPaseliChargeToTransfer", () => {
     });
     const page = { waitForResponse, locator } as unknown as Page;
 
-    await expect(switchPaseliChargeToTransfer(page, "mf-a")).rejects.toThrow(
+    await expect(switchImportedChargeToTransfer(page, "mf-a")).rejects.toThrow(
       "Money Forward rejected the transfer type change (HTTP 409).",
     );
 
@@ -290,7 +339,7 @@ describe("switchPaseliChargeToTransfer", () => {
   });
 });
 
-describe("submitPaseliPayment", () => {
+describe("submitImportedPayment", () => {
   test("uses the URL-encoded XMLHttpRequest form contract", async () => {
     class TestFormData {
       private readonly values = new Map<string, string>([["form_token", "fake-token"]]);
@@ -322,7 +371,7 @@ describe("submitPaseliPayment", () => {
       (fn: (value: unknown) => Promise<unknown>, value: unknown) => Promise<unknown>
     >(async (fn, value) => fn(value));
     const page = { evaluate } as unknown as Page;
-    await submitPaseliPayment(
+    await submitImportedPayment(
       page,
       { date: "2025-02-12", description: "Service A", amount: 120 },
       "account-a",
@@ -358,12 +407,12 @@ describe("submitPaseliPayment", () => {
     } as unknown as Page;
 
     await expect(
-      submitPaseliPayment(
+      submitImportedPayment(
         page,
         { date: "2025-02-12", description: "Service A", amount: 120 },
         "account-a",
       ),
-    ).rejects.toThrow("Money Forward rejected a PASELI payment (HTTP 500).");
+    ).rejects.toThrow("Money Forward rejected a source payment (HTTP 500).");
   });
 
   test("does not treat an error response as a saved transaction", async () => {
@@ -374,7 +423,7 @@ describe("submitPaseliPayment", () => {
     } as unknown as Page;
 
     await expect(
-      submitPaseliPayment(
+      submitImportedPayment(
         page,
         { date: "2025-02-12", description: "Service A", amount: 120 },
         "account-a",

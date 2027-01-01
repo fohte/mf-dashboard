@@ -180,13 +180,13 @@ describe("crawler page structures", () => {
       const destinationSelect = page.locator("#user_asset_act_partner_account_id_hash");
       await destinationSelect.waitFor({ state: "visible", timeout: 10000 });
       expect(await destinationSelect.count()).toBe(1);
-      const paseliOptionValue = await destinationSelect.locator("option").evaluateAll((options) => {
-        const option = options.find((candidate) =>
-          (candidate.textContent ?? "").normalize("NFKC").toLowerCase().includes("paseli"),
-        );
-        return option?.value ?? null;
-      });
-      if (!paseliOptionValue) {
+      const destinationOptionValue = await destinationSelect
+        .locator("option")
+        .evaluateAll((options) => {
+          const option = options.find((candidate) => candidate.value && candidate.value !== "0");
+          return option?.value ?? null;
+        });
+      if (!destinationOptionValue) {
         skip();
         return;
       }
@@ -196,7 +196,7 @@ describe("crawler page structures", () => {
           (response) =>
             response.url().includes("/cf/fetch_transfer") && response.request().method() === "POST",
         ),
-        destinationSelect.selectOption(paseliOptionValue),
+        destinationSelect.selectOption(destinationOptionValue),
       ]);
       const subAccount = page
         .locator("[name='user_asset_act[partner_sub_account_id_hash]']")
