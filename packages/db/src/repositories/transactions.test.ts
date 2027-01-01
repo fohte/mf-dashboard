@@ -15,7 +15,7 @@ import {
   findExistingTransactionMfIds,
   getOldestCashFlowRefetchMonth,
   registerCashFlowRefetchMonth,
-  getPaseliChargeCandidateRows,
+  getImportedChargeCandidateRows,
 } from "./transactions";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
@@ -62,7 +62,7 @@ describe("registerCashFlowRefetchMonth", () => {
   });
 });
 
-describe("getPaseliChargeCandidateRows", () => {
+describe("getImportedChargeCandidateRows", () => {
   test("returns transactions from the requested date with their source account", async () => {
     const account = await db
       .insert(schema.accounts)
@@ -100,7 +100,7 @@ describe("getPaseliChargeCandidateRows", () => {
       ])
       .run();
 
-    await expect(getPaseliChargeCandidateRows(db, "2025-02-01")).resolves.toEqual([
+    await expect(getImportedChargeCandidateRows(db, "2025-02-01")).resolves.toEqual([
       expect.objectContaining({
         mfId: "transaction-in-range",
         accountName: "Card A",

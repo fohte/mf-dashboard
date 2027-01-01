@@ -18,7 +18,7 @@ export interface TransactionPeriodReplacement {
   month: string;
 }
 
-export interface PaseliChargeCandidateRow {
+export interface ImportedChargeCandidateRow {
   mfId: string;
   date: string;
   description: string | null;
@@ -30,10 +30,10 @@ export interface PaseliChargeCandidateRow {
   transferTargetAccountId: number | null;
 }
 
-export async function getPaseliChargeCandidateRows(
+export async function getImportedChargeCandidateRows(
   db: Db,
   fromDate: string,
-): Promise<PaseliChargeCandidateRow[]> {
+): Promise<ImportedChargeCandidateRow[]> {
   const rows = await db
     .select({
       mfId: schema.transactions.mfId,

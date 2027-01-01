@@ -1293,7 +1293,7 @@ describe("executeReadOnlyQuery", () => {
     "group_cash_flow_periods",
     "group_cash_flow_items",
     "cash_flow_refetch_months",
-    "paseli_payments",
+    "imported_payments",
   ])("chat query から %s を参照できない", async (table) => {
     await expect(
       executeReadOnlyQuery(db, `SELECT * FROM ${table}`, "group-a", databasePath),

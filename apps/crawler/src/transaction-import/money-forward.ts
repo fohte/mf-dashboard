@@ -1,6 +1,6 @@
 import type { Page } from "playwright";
-import type { PaseliTransaction } from "./api.js";
-import { containsPaseli, type PaseliChargeRowState } from "./transfer.js";
+import type { ImportedTransaction } from "./api.js";
+import { containsAccount, type ImportedChargeRowState } from "./transfer.js";
 
 export interface AccountOption {
   value: string;
@@ -28,34 +28,51 @@ async function readSpendingSourceOptions(page: Page): Promise<AccountOption[]> {
   return accountOptions;
 }
 
-export function selectPaseliAccountHash(accountOptions: readonly AccountOption[]): string {
-  const paseliOptions = accountOptions.filter((option) =>
-    /^PASELI\s*\(/iu.test(option.label.normalize("NFKC").trim()),
+function normalizeAccount(value: string): string {
+  return value.normalize("NFKC").trim().toLowerCase();
+}
+
+function startsWithAccountName(label: string, account: string): boolean {
+  const normalizedLabel = normalizeAccount(label);
+  const normalizedAccount = normalizeAccount(account);
+  return (
+    normalizedLabel.startsWith(normalizedAccount) &&
+    normalizedLabel.slice(normalizedAccount.length).trimStart().startsWith("(")
+  );
+}
+
+export function selectImportedAccountHash(
+  accountOptions: readonly AccountOption[],
+  account: string,
+): string {
+  const importedOptions = accountOptions.filter((option) =>
+    startsWithAccountName(option.label, account),
   );
   if (
-    paseliOptions.length !== 1 ||
-    !paseliOptions[0] ||
-    !paseliOptions[0].value ||
-    paseliOptions[0].value === "0"
+    importedOptions.length !== 1 ||
+    !importedOptions[0] ||
+    !importedOptions[0].value ||
+    importedOptions[0].value === "0"
   ) {
-    throw new Error("Exactly one PASELI account must be available as a spending source.");
+    throw new Error("Exactly one source account must be available as a spending source.");
   }
-  return paseliOptions[0].value;
+  return importedOptions[0].value;
 }
 
-export async function getPaseliAccountHash(page: Page): Promise<string> {
-  return selectPaseliAccountHash(await readSpendingSourceOptions(page));
+export async function getImportedAccountHash(page: Page, account: string): Promise<string> {
+  return selectImportedAccountHash(await readSpendingSourceOptions(page), account);
 }
 
-export function assertPaseliAccountOptionsAvailable(
+export function assertImportedAccountOptionsAvailable(
   accountOptions: readonly AccountOption[],
+  account: string,
 ): void {
-  selectPaseliAccountHash(accountOptions);
-  selectPaseliTransferAccountHash(accountOptions);
+  selectImportedAccountHash(accountOptions, account);
+  selectImportedTransferAccountHash(accountOptions, account);
 }
 
-export async function assertPaseliAccountsAvailable(page: Page): Promise<void> {
-  assertPaseliAccountOptionsAvailable(await readSpendingSourceOptions(page));
+export async function assertImportedAccountsAvailable(page: Page, account: string): Promise<void> {
+  assertImportedAccountOptionsAvailable(await readSpendingSourceOptions(page), account);
 }
 
 async function actAndExpectOk(
@@ -76,9 +93,9 @@ async function actAndExpectOk(
   return response;
 }
 
-export async function submitPaseliPayment(
+export async function submitImportedPayment(
   page: Page,
-  payment: Pick<PaseliTransaction, "date" | "description" | "amount">,
+  payment: Pick<ImportedTransaction, "date" | "description" | "amount">,
   subAccountIdHash: string,
 ): Promise<void> {
   let result:
@@ -127,7 +144,7 @@ export async function submitPaseliPayment(
       },
     );
   } catch {
-    throw new Error("Could not submit a PASELI payment to Money Forward.");
+    throw new Error("Could not submit a source payment to Money Forward.");
   }
 
   if (result.kind === "invalid_form") {
@@ -137,14 +154,14 @@ export async function submitPaseliPayment(
     throw new Error("Money Forward CSRF token is unavailable.");
   }
   if (!result.ok) {
-    throw new Error(`Money Forward rejected a PASELI payment (HTTP ${result.status}).`);
+    throw new Error(`Money Forward rejected a source payment (HTTP ${result.status}).`);
   }
 }
 
-export async function readPaseliChargeRowState(
+export async function readImportedChargeRowState(
   page: Page,
   mfId: string,
-): Promise<PaseliChargeRowState> {
+): Promise<ImportedChargeRowState> {
   try {
     return await page.evaluate((id) => {
       const row = document.querySelector<HTMLElement>(`#js-transaction-${CSS.escape(id)}`);
@@ -176,25 +193,25 @@ export async function readPaseliChargeRowState(
   }
 }
 
-export async function switchPaseliChargeToTransfer(page: Page, mfId: string): Promise<void> {
+export async function switchImportedChargeToTransfer(page: Page, mfId: string): Promise<void> {
   try {
     const row = page.locator(`#js-transaction-${mfId}`);
     await row.locator(".js-switch-transfer[data-link*='change_type=enable_transfer']").click();
   } catch {
-    throw new Error("Could not change a PASELI charge to a transfer.");
+    throw new Error("Could not change a source charge to a transfer.");
   }
   await actAndExpectOk(
     page,
     (candidate) => candidate.url().includes("/cf/") && candidate.request().method() === "PUT",
     () => page.locator(`.js-transfer-switch-dialog-btn-proceed[href$='&id=${mfId}']`).click(),
     {
-      failed: "Could not change a PASELI charge to a transfer.",
+      failed: "Could not change a source charge to a transfer.",
       rejected: "Money Forward rejected the transfer type change",
     },
   );
 }
 
-export async function openPaseliTransferEditor(page: Page, mfId: string): Promise<void> {
+export async function openImportedTransferEditor(page: Page, mfId: string): Promise<void> {
   try {
     await page.locator(`#change_act_type_${mfId}`).click();
     await page.locator("#user_asset_act_partner_account_id_hash").waitFor({ state: "visible" });
@@ -222,24 +239,27 @@ async function readTransferAccountOptions(page: Page): Promise<AccountOption[]> 
   }
 }
 
-export function selectPaseliTransferAccountHash(options: readonly AccountOption[]): string {
-  const paseliOptions = options.filter((option) => containsPaseli(option.label));
+export function selectImportedTransferAccountHash(
+  options: readonly AccountOption[],
+  account: string,
+): string {
+  const importedOptions = options.filter((option) => containsAccount(option.label, account));
   if (
-    paseliOptions.length !== 1 ||
-    !paseliOptions[0] ||
-    !paseliOptions[0].value ||
-    paseliOptions[0].value === "0"
+    importedOptions.length !== 1 ||
+    !importedOptions[0] ||
+    !importedOptions[0].value ||
+    importedOptions[0].value === "0"
   ) {
-    throw new Error("Exactly one PASELI transfer destination must be available.");
+    throw new Error("Exactly one source transfer destination must be available.");
   }
-  return paseliOptions[0].value;
+  return importedOptions[0].value;
 }
 
-export async function getPaseliTransferAccountHash(page: Page): Promise<string> {
-  return selectPaseliTransferAccountHash(await readTransferAccountOptions(page));
+export async function getImportedTransferAccountHash(page: Page, account: string): Promise<string> {
+  return selectImportedTransferAccountHash(await readTransferAccountOptions(page), account);
 }
 
-export async function submitPaseliTransferTarget(page: Page, accountHash: string): Promise<void> {
+export async function submitImportedTransferTarget(page: Page, accountHash: string): Promise<void> {
   const optionsResponse = await actAndExpectOk(
     page,
     (response) =>
@@ -278,7 +298,11 @@ export async function submitPaseliTransferTarget(page: Page, accountHash: string
   );
 }
 
-export async function isPaseliTransferTarget(page: Page, mfId: string): Promise<boolean> {
+export async function isImportedTransferTarget(
+  page: Page,
+  mfId: string,
+  account: string,
+): Promise<boolean> {
   try {
     return await page.evaluate((id) => {
       const row = document.querySelector<HTMLElement>(`#js-transaction-${CSS.escape(id)}`);
@@ -286,7 +310,7 @@ export async function isPaseliTransferTarget(page: Page, mfId: string): Promise<
       if (!row || !target) return false;
       return (
         !document.querySelector(`#change_act_type_${CSS.escape(id)}`) &&
-        (target.textContent ?? "").normalize("NFKC").toLowerCase().includes("paseli")
+        containsAccount(target.textContent ?? "", account)
       );
     }, mfId);
   } catch {

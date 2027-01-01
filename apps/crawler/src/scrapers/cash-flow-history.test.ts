@@ -451,7 +451,7 @@ describe("parseDetailRow", () => {
     } as unknown as Locator;
     const values = new Map([
       [1, "03/12"],
-      [2, "PASELI Charge"],
+      [2, "Imported Charge"],
       [3, "-120"],
       [5, ""],
       [6, ""],
@@ -749,7 +749,7 @@ describe("resolveCashFlowAccountFields", () => {
     expect(
       resolveCashFlowAccountFields({
         accountFrom: "Card A",
-        accountTo: "PASELI Wallet",
+        accountTo: "Imported Wallet",
         hasTransferBox: true,
         isTransfer: true,
         hasUnresolvedTransferTarget: true,
@@ -761,11 +761,11 @@ describe("resolveCashFlowAccountFields", () => {
     expect(
       resolveCashFlowAccountFields({
         accountFrom: "Card A",
-        accountTo: "PASELI Wallet",
+        accountTo: "Imported Wallet",
         hasTransferBox: true,
         isTransfer: true,
         hasUnresolvedTransferTarget: false,
       }),
-    ).toEqual({ accountName: "PASELI Wallet", transferTarget: "Card A" });
+    ).toEqual({ accountName: "Imported Wallet", transferTarget: "Card A" });
   });
 });

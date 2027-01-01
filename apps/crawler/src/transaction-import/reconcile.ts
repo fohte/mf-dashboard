@@ -1,30 +1,30 @@
-import type { PaseliPaymentMapping } from "@mf-dashboard/db/repository/paseli-payments";
+import type { ImportedPaymentMapping } from "@mf-dashboard/db/repository/imported-payments";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
-import type { PaseliTransaction } from "./api.js";
+import type { ImportedTransaction } from "./api.js";
 
-export interface PaseliPaymentGroup {
+export interface ImportedPaymentGroup {
   key: string;
-  payments: PaseliTransaction[];
+  payments: ImportedTransaction[];
 }
 
-export interface PaseliRegistrationPlan {
-  mappings: ConfirmedPaseliPaymentMapping[];
-  registrations: PaseliTransaction[];
+export interface ImportedRegistrationPlan {
+  mappings: ConfirmedImportedPaymentMapping[];
+  registrations: ImportedTransaction[];
 }
 
-interface ConfirmedPaseliPaymentMapping extends PaseliPaymentMapping {
+interface ConfirmedImportedPaymentMapping extends ImportedPaymentMapping {
   moneyForwardTransactionId: string;
 }
 
-export function normalizePaseliDescription(description: string): string {
+export function normalizeImportedDescription(description: string): string {
   return description.normalize("NFKC").replace(/\s+/gu, "");
 }
 
-export function selectUnregisteredPaseliPayments(
-  transactions: readonly PaseliTransaction[],
+export function selectUnregisteredImportedPayments(
+  transactions: readonly ImportedTransaction[],
   registeredIds: ReadonlySet<number>,
   oldestDate: string,
-): PaseliTransaction[] {
+): ImportedTransaction[] {
   return transactions.filter(
     (transaction) =>
       transaction.kind === "payment" &&
@@ -33,16 +33,18 @@ export function selectUnregisteredPaseliPayments(
   );
 }
 
-function paymentKey(payment: Pick<PaseliTransaction, "date" | "amount" | "description">): string {
+function paymentKey(payment: Pick<ImportedTransaction, "date" | "amount" | "description">): string {
   return JSON.stringify([
     payment.date,
     payment.amount,
-    normalizePaseliDescription(payment.description),
+    normalizeImportedDescription(payment.description),
   ]);
 }
 
-export function groupPaseliPayments(payments: readonly PaseliTransaction[]): PaseliPaymentGroup[] {
-  const groups = new Map<string, PaseliTransaction[]>();
+export function groupImportedPayments(
+  payments: readonly ImportedTransaction[],
+): ImportedPaymentGroup[] {
+  const groups = new Map<string, ImportedTransaction[]>();
   for (const payment of payments) {
     const key = paymentKey(payment);
     const group = groups.get(key) ?? [];
@@ -56,22 +58,23 @@ export function groupPaseliPayments(payments: readonly PaseliTransaction[]): Pas
   }));
 }
 
-export function isMatchingPaseliExpense(
+export function isMatchingImportedExpense(
   item: CashFlowItem,
-  payment: Pick<PaseliTransaction, "date" | "amount" | "description">,
+  payment: Pick<ImportedTransaction, "date" | "amount" | "description">,
 ): boolean {
   return (
     item.type === "expense" &&
     !item.isTransfer &&
     item.date === payment.date &&
     item.amount === payment.amount &&
-    normalizePaseliDescription(item.description) === normalizePaseliDescription(payment.description)
+    normalizeImportedDescription(item.description) ===
+      normalizeImportedDescription(payment.description)
   );
 }
 
-function isMatchingPaseliExpenseDateAndAmount(
+function isMatchingImportedExpenseDateAndAmount(
   item: CashFlowItem,
-  payment: Pick<PaseliTransaction, "date" | "amount">,
+  payment: Pick<ImportedTransaction, "date" | "amount">,
 ): boolean {
   return (
     item.type === "expense" &&
@@ -81,23 +84,23 @@ function isMatchingPaseliExpenseDateAndAmount(
   );
 }
 
-export function planPaseliRegistrations(
-  payments: readonly PaseliTransaction[],
+export function planImportedRegistrations(
+  payments: readonly ImportedTransaction[],
   existingItems: readonly CashFlowItem[],
   recordedMoneyForwardIds: ReadonlySet<string>,
-): PaseliRegistrationPlan {
-  const mappings: ConfirmedPaseliPaymentMapping[] = [];
-  const registrations: PaseliTransaction[] = [];
+): ImportedRegistrationPlan {
+  const mappings: ConfirmedImportedPaymentMapping[] = [];
+  const registrations: ImportedTransaction[] = [];
   const assignedMoneyForwardIds = new Set(recordedMoneyForwardIds);
 
-  for (const group of groupPaseliPayments(payments)) {
+  for (const group of groupImportedPayments(payments)) {
     const reference = group.payments[0];
     if (!reference) continue;
 
     const matches = existingItems
       .filter(
         (item) =>
-          !assignedMoneyForwardIds.has(item.mfId) && isMatchingPaseliExpense(item, reference),
+          !assignedMoneyForwardIds.has(item.mfId) && isMatchingImportedExpense(item, reference),
       )
       .toSorted((left, right) => left.mfId.localeCompare(right.mfId));
     const matchedPayments = group.payments.slice(0, matches.length);
@@ -106,7 +109,7 @@ export function planPaseliRegistrations(
       const item = matches[index];
       if (!item) continue;
       mappings.push({
-        crawlersTransactionId: payment.id,
+        sourceTransactionId: payment.id,
         moneyForwardTransactionId: item.mfId,
         paymentDate: payment.date,
         paymentDescription: payment.description,
@@ -121,21 +124,21 @@ export function planPaseliRegistrations(
   return { mappings, registrations };
 }
 
-export function findNewPaseliPaymentRow(
+export function findNewImportedPaymentRow(
   previousMoneyForwardIds: ReadonlySet<string>,
   existingItems: readonly CashFlowItem[],
-  payment: Pick<PaseliTransaction, "id" | "date" | "amount">,
+  payment: Pick<ImportedTransaction, "id" | "date" | "amount">,
   month: string,
 ): string {
   const matches = existingItems.filter(
     (item) =>
       !previousMoneyForwardIds.has(item.mfId) &&
-      isMatchingPaseliExpenseDateAndAmount(item, payment),
+      isMatchingImportedExpenseDateAndAmount(item, payment),
   );
 
   if (matches.length !== 1 || !matches[0]) {
     throw new Error(
-      `PASELI payment confirmation failed for accounting month ${month} (${matches.length} matching rows).`,
+      `source payment confirmation failed for accounting month ${month} (${matches.length} matching rows).`,
     );
   }
   return matches[0].mfId;
