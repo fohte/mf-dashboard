@@ -79,33 +79,41 @@ describe("verifyCashFlowRowsComplete", () => {
   });
 
   test("CSVリンクがあり、空表示が見える場合は明示的な空期間として受け入れる", async () => {
+    const visibleMessages = {
+      count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
+    };
+    const emptyMessage = {
+      filter: vi
+        .fn<(options: { visible: boolean }) => typeof visibleMessages>()
+        .mockReturnValue(visibleMessages),
+    };
     const page = {
       locator: vi.fn<(selector: string) => unknown>((selector) => {
         if (selector === "a[href*='/cf/csv']") {
           return { count: vi.fn<() => Promise<number>>().mockResolvedValue(1) };
         }
-        return {
-          count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
-          nth: vi.fn<() => { isVisible: () => Promise<boolean> }>().mockReturnValue({
-            isVisible: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
-          }),
-        };
+        return emptyMessage;
       }),
     } as unknown as Page;
 
     await expect(verifyCashFlowRowsComplete(page, 0, [0, 0, 0])).resolves.toBeUndefined();
+    expect(emptyMessage.filter).toHaveBeenCalledWith({ visible: true });
   });
 
-  test.each([0, 1])("CSVリンクがあるとき空表示要素数 %i が可視でない場合", async (messageCount) => {
+  test("CSVリンクがあり、空表示が可視でなければ空期間として扱わない", async () => {
+    const visibleMessages = {
+      count: vi.fn<() => Promise<number>>().mockResolvedValue(0),
+    };
     const page = {
-      locator: vi.fn<(selector: string) => unknown>((selector) => ({
-        count: vi
-          .fn<() => Promise<number>>()
-          .mockResolvedValue(selector === "a[href*='/cf/csv']" ? 1 : messageCount),
-        nth: vi.fn<() => { isVisible: () => Promise<boolean> }>().mockReturnValue({
-          isVisible: vi.fn<() => Promise<boolean>>().mockResolvedValue(false),
-        }),
-      })),
+      locator: vi.fn<(selector: string) => unknown>((selector) =>
+        selector === "a[href*='/cf/csv']"
+          ? { count: vi.fn<() => Promise<number>>().mockResolvedValue(1) }
+          : {
+              filter: vi
+                .fn<(options: { visible: boolean }) => typeof visibleMessages>()
+                .mockReturnValue(visibleMessages),
+            },
+      ),
     } as unknown as Page;
 
     await expect(verifyCashFlowRowsComplete(page, 0, [0, 0, 0])).rejects.toThrow(
@@ -113,17 +121,20 @@ describe("verifyCashFlowRowsComplete", () => {
     );
   });
 
-  test.each([0, 1])("CSVリンク数 %i で集計値が0以外の場合", async (csvLinks) => {
-    const page = {
-      locator: vi.fn<() => { count: () => Promise<number> }>().mockReturnValue({
-        count: vi.fn<() => Promise<number>>().mockResolvedValue(csvLinks),
-      }),
-    } as unknown as Page;
+  test.each([0, 1])(
+    "CSVリンク数 %i でも集計値が0以外なら空期間として扱わない",
+    async (csvLinks) => {
+      const page = {
+        locator: vi.fn<() => { count: () => Promise<number> }>().mockReturnValue({
+          count: vi.fn<() => Promise<number>>().mockResolvedValue(csvLinks),
+        }),
+      } as unknown as Page;
 
-    await expect(verifyCashFlowRowsComplete(page, 0, [1, 0, 1])).rejects.toThrow(
-      "Could not verify an explicit empty cash flow period: summary totals are nonzero",
-    );
-  });
+      await expect(verifyCashFlowRowsComplete(page, 0, [1, 0, 1])).rejects.toThrow(
+        "Could not verify an explicit empty cash flow period: summary totals are nonzero",
+      );
+    },
+  );
 
   test("明細がある場合はCSVと空表示を確認しない", async () => {
     const locator = vi.fn<(selector: string) => Locator>();

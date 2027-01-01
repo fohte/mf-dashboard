@@ -56,13 +56,15 @@ export async function verifyCashFlowRowsComplete(
     );
   }
   if (hasCsvLink) {
-    const emptyMessage = page.locator("text=収入・支出履歴がありません");
-    for (let index = 0; index < (await emptyMessage.count()); index += 1) {
-      if (await emptyMessage.nth(index).isVisible()) return;
+    const visibleEmptyMessageCount = await page
+      .locator("text=収入・支出履歴がありません")
+      .filter({ visible: true })
+      .count();
+    if (visibleEmptyMessageCount === 0) {
+      throw new Error(
+        "Could not verify an explicit empty cash flow period: empty cash flow message is not visible",
+      );
     }
-    throw new Error(
-      "Could not verify an explicit empty cash flow period: empty cash flow message is not visible",
-    );
   }
 }
 
