@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import type { Page } from "playwright";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
@@ -150,19 +151,18 @@ describe("selectImportedTransferAccountHash", () => {
 describe("isImportedTransferTarget", () => {
   test("checks the target text outside the serialized browser callback", async () => {
     const target = { textContent: "Ｅｘａｍｐｌｅ　Ｐａｙ Wallet" };
-    const row = { querySelector: vi.fn(() => target) };
-    vi.stubGlobal("CSS", { escape: (value: string) => value });
-    vi.stubGlobal("document", {
-      querySelector: vi.fn((selector: string) =>
-        selector === "#change_act_type_mf-a" ? null : row,
-      ),
-    });
+    const row = { querySelector: (_selector: string) => target };
+    const browserCSS = { escape: (value: string) => value };
+    const browserDocument = {
+      querySelector: (selector: string) => (selector === "#change_act_type_mf-a" ? null : row),
+    };
     const page = {
       evaluate: async (callback: (id: string) => string | null, id: string) => {
-        const serializedCallback = new Function("id", `return (${callback.toString()})(id);`) as (
-          value: string,
-        ) => string | null;
-        return serializedCallback(id);
+        return runInNewContext(`(${callback.toString()})(id)`, {
+          id,
+          CSS: browserCSS,
+          document: browserDocument,
+        }) as string | null;
       },
     } as unknown as Page;
 
