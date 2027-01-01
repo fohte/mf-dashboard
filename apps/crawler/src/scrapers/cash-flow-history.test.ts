@@ -126,10 +126,11 @@ describe("verifyCashFlowRowsComplete", () => {
   });
 
   test("明細がある場合はCSVと空表示を確認しない", async () => {
-    const page = { locator: vi.fn() } as unknown as Page;
+    const locator = vi.fn<(selector: string) => Locator>();
+    const page = { locator } as unknown as Page;
 
     await expect(verifyCashFlowRowsComplete(page, 1, [1, 2, 3])).resolves.toBeUndefined();
-    expect(page.locator).not.toHaveBeenCalled();
+    expect(locator).not.toHaveBeenCalled();
   });
 });
 
