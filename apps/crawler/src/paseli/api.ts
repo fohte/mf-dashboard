@@ -8,7 +8,8 @@ export interface PaseliTransaction {
 
 export type PaseliCrawlResult =
   | { status: "disabled" }
-  | { status: "ready"; transactions: PaseliTransaction[] };
+  | { status: "ready"; transactions: PaseliTransaction[] }
+  | { status: "failed"; transactions: PaseliTransaction[]; errorMessage: string };
 
 interface PaseliApiOptions {
   fetcher?: typeof fetch;
@@ -63,6 +64,19 @@ function getCrawlFailureMessage(body: unknown): string | null {
   const error = body.error;
   if (typeof error !== "object" || error === null || !("message" in error)) return null;
   return typeof error.message === "string" ? error.message : null;
+}
+
+function getCrawlFailureErrorMessage(failureMessage: string | null): string {
+  if (failureMessage?.startsWith("auth_failed: ")) {
+    return "The PASELI crawl failed. Re-register the PASELI cookie, then retry.";
+  }
+  if (failureMessage?.startsWith("secret_missing: ")) {
+    return "The PASELI crawl failed because its cookie is not registered. Register the PASELI cookie, then retry.";
+  }
+  if (failureMessage?.startsWith("secret_corrupted: ")) {
+    return "The PASELI crawl failed because its cookie could not be read. Re-register the PASELI cookie, then retry.";
+  }
+  return "The PASELI crawl failed. Check the crawler configuration, then retry.";
 }
 
 function getRunId(body: unknown, conflict: boolean): string | number | null {
@@ -137,7 +151,7 @@ async function waitForPaseliCrawl(
   baseUrl: string,
   fetcher: typeof fetch,
   options: Required<Pick<PaseliApiOptions, "now" | "sleep" | "timeoutMs" | "pollIntervalMs">>,
-): Promise<"success" | "disabled"> {
+): Promise<{ status: "success" | "disabled" } | { status: "failure"; errorMessage: string }> {
   const deadline = options.now() + options.timeoutMs;
   const startUrl = makeUrl(baseUrl, "api/crawl/paseli");
   const startResponse = await request(fetcher, startUrl, { method: "POST" }, options.timeoutMs);
@@ -147,7 +161,7 @@ async function waitForPaseliCrawl(
 
   if (startResponse.status === 422) {
     const body = await readJson(startResponse);
-    if (getErrorCode(body) === "crawler_disabled") return "disabled";
+    if (getErrorCode(body) === "crawler_disabled") return { status: "disabled" };
     throw new Error("The crawlers API rejected the PASELI crawl request.");
   }
   if (startResponse.status !== 202 && startResponse.status !== 409) {
@@ -194,23 +208,12 @@ async function waitForPaseliCrawl(
     ) {
       throw new Error("The crawlers API returned an invalid PASELI crawl status.");
     }
-    if (body.status === "success") return "success";
+    if (body.status === "success") return { status: "success" };
     if (body.status === "failure") {
-      const failureMessage = getCrawlFailureMessage(body);
-      if (failureMessage?.startsWith("auth_failed: ")) {
-        throw new Error("The PASELI crawl failed. Re-register the PASELI cookie, then retry.");
-      }
-      if (failureMessage?.startsWith("secret_missing: ")) {
-        throw new Error(
-          "The PASELI crawl failed because its cookie is not registered. Register the PASELI cookie, then retry.",
-        );
-      }
-      if (failureMessage?.startsWith("secret_corrupted: ")) {
-        throw new Error(
-          "The PASELI crawl failed because its cookie could not be read. Re-register the PASELI cookie, then retry.",
-        );
-      }
-      throw new Error("The PASELI crawl failed. Check the crawler configuration, then retry.");
+      return {
+        status: "failure",
+        errorMessage: getCrawlFailureErrorMessage(getCrawlFailureMessage(body)),
+      };
     }
     if (body.status !== "queued" && body.status !== "running") {
       throw new Error("The crawlers API returned an unknown PASELI crawl status.");
@@ -234,7 +237,7 @@ export async function crawlAndReadPaseliTransactions(
   }
 
   const fetcher = options.fetcher ?? globalThis.fetch;
-  const status = await waitForPaseliCrawl(normalizedBaseUrl, fetcher, {
+  const crawl = await waitForPaseliCrawl(normalizedBaseUrl, fetcher, {
     now: options.now ?? Date.now,
     sleep:
       options.sleep ??
@@ -242,7 +245,7 @@ export async function crawlAndReadPaseliTransactions(
     timeoutMs: options.timeoutMs ?? CRAWL_TIMEOUT_MS,
     pollIntervalMs: options.pollIntervalMs ?? POLL_INTERVAL_MS,
   });
-  if (status === "disabled") return { status: "disabled" };
+  if (crawl.status === "disabled") return { status: "disabled" };
 
   const transactionsUrl = makeUrl(normalizedBaseUrl, "api/paseli/transactions");
   transactionsUrl.searchParams.set("from", from);
@@ -253,5 +256,8 @@ export async function crawlAndReadPaseliTransactions(
     );
   }
 
-  return { status: "ready", transactions: parseTransactions(await readJson(response)) };
+  const transactions = parseTransactions(await readJson(response));
+  return crawl.status === "failure"
+    ? { status: "failed", transactions, errorMessage: crawl.errorMessage }
+    : { status: "ready", transactions };
 }

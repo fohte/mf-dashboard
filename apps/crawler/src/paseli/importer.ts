@@ -558,6 +558,11 @@ export async function runPaseliPaymentImport(
     info("PASELI crawler is disabled; skipped payment import.");
     return;
   }
+  if (crawlResult.status === "failed") {
+    if (crawlResult.transactions.length === 0) throw new Error(crawlResult.errorMessage);
+    warn(crawlResult.errorMessage);
+  }
   await importIntoMoneyForward(page, crawlResult.transactions, historyRange);
   await importPaseliCharges(page, crawlResult.transactions, historyRange);
+  if (crawlResult.status === "failed") throw new Error(crawlResult.errorMessage);
 }
