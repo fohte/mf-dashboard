@@ -1,13 +1,35 @@
 import type { Page } from "playwright";
 import type { PaseliTransaction } from "./api.js";
+import { containsPaseli, type PaseliChargeRowState } from "./transfer.js";
 
-interface AccountOption {
+export interface AccountOption {
   value: string;
   label: string;
 }
 
-export function selectPaseliAccountHash(options: readonly AccountOption[]): string {
-  const paseliOptions = options.filter((option) =>
+async function readSpendingSourceOptions(page: Page): Promise<AccountOption[]> {
+  let accountOptions: AccountOption[] | null;
+  try {
+    accountOptions = await page.evaluate(() => {
+      const form = document.querySelector<HTMLFormElement>(
+        "form#form-user-asset-act[action='/cf/create']",
+      );
+      const select = form?.querySelector<HTMLSelectElement>("#user_asset_act_sub_account_id_hash");
+      if (!form || !select) return null;
+      return Array.from(select.options).map((option) => ({
+        value: option.value,
+        label: option.textContent ?? "",
+      }));
+    });
+  } catch {
+    throw new Error("Could not read Money Forward spending source options.");
+  }
+  if (!accountOptions) throw new Error("Money Forward payment form is unavailable.");
+  return accountOptions;
+}
+
+export function selectPaseliAccountHash(accountOptions: readonly AccountOption[]): string {
+  const paseliOptions = accountOptions.filter((option) =>
     /^PASELI\s*\(/iu.test(option.label.normalize("NFKC").trim()),
   );
   if (
@@ -22,24 +44,36 @@ export function selectPaseliAccountHash(options: readonly AccountOption[]): stri
 }
 
 export async function getPaseliAccountHash(page: Page): Promise<string> {
-  let options: AccountOption[] | null;
+  return selectPaseliAccountHash(await readSpendingSourceOptions(page));
+}
+
+export function assertPaseliAccountOptionsAvailable(
+  accountOptions: readonly AccountOption[],
+): void {
+  selectPaseliAccountHash(accountOptions);
+  selectPaseliTransferAccountHash(accountOptions);
+}
+
+export async function assertPaseliAccountsAvailable(page: Page): Promise<void> {
+  assertPaseliAccountOptionsAvailable(await readSpendingSourceOptions(page));
+}
+
+async function actAndExpectOk(
+  page: Page,
+  matches: Parameters<Page["waitForResponse"]>[0],
+  act: () => Promise<unknown>,
+  messages: { failed: string; rejected: string },
+): Promise<Awaited<ReturnType<Page["waitForResponse"]>>> {
+  let response: Awaited<ReturnType<Page["waitForResponse"]>>;
   try {
-    options = await page.evaluate(() => {
-      const form = document.querySelector<HTMLFormElement>(
-        "form#form-user-asset-act[action='/cf/create']",
-      );
-      const select = form?.querySelector<HTMLSelectElement>("#user_asset_act_sub_account_id_hash");
-      if (!form || !select) return null;
-      return Array.from(select.options).map((option) => ({
-        value: option.value,
-        label: option.textContent ?? "",
-      }));
-    });
+    [response] = await Promise.all([page.waitForResponse(matches), act()]);
   } catch {
-    throw new Error("Could not read Money Forward spending source options.");
+    throw new Error(messages.failed);
   }
-  if (!options) throw new Error("Money Forward payment form is unavailable.");
-  return selectPaseliAccountHash(options);
+  if (!response.ok()) {
+    throw new Error(`${messages.rejected} (HTTP ${response.status()}).`);
+  }
+  return response;
 }
 
 export async function submitPaseliPayment(
@@ -104,5 +138,158 @@ export async function submitPaseliPayment(
   }
   if (!result.ok) {
     throw new Error(`Money Forward rejected a PASELI payment (HTTP ${result.status}).`);
+  }
+}
+
+export async function readPaseliChargeRowState(
+  page: Page,
+  mfId: string,
+): Promise<PaseliChargeRowState> {
+  try {
+    return await page.evaluate((id) => {
+      const row = document.querySelector<HTMLElement>(`#js-transaction-${CSS.escape(id)}`);
+      if (!row) {
+        return {
+          found: false,
+          isManual: false,
+          isExcluded: false,
+          isTransfer: false,
+          hasTransferTarget: false,
+          canSwitchToTransfer: false,
+        };
+      }
+      const targetMarker = document.querySelector(`#change_act_type_${CSS.escape(id)}`);
+      const transferBox = row.querySelector(".transfer_account_box");
+      return {
+        found: true,
+        isManual: row.querySelector("a[data-method='delete']") !== null,
+        isExcluded: row.classList.contains("mf-grayout"),
+        isTransfer: targetMarker !== null || transferBox !== null,
+        hasTransferTarget: transferBox !== null && targetMarker === null,
+        canSwitchToTransfer:
+          row.querySelector(".js-switch-transfer[data-link*='change_type=enable_transfer']") !==
+          null,
+      };
+    }, mfId);
+  } catch {
+    throw new Error("Could not inspect a Money Forward transaction row.");
+  }
+}
+
+export async function switchPaseliChargeToTransfer(page: Page, mfId: string): Promise<void> {
+  try {
+    const row = page.locator(`#js-transaction-${mfId}`);
+    await row.locator(".js-switch-transfer[data-link*='change_type=enable_transfer']").click();
+  } catch {
+    throw new Error("Could not change a PASELI charge to a transfer.");
+  }
+  await actAndExpectOk(
+    page,
+    (candidate) => candidate.url().includes("/cf/") && candidate.request().method() === "PUT",
+    () => page.locator(`.js-transfer-switch-dialog-btn-proceed[href$='&id=${mfId}']`).click(),
+    {
+      failed: "Could not change a PASELI charge to a transfer.",
+      rejected: "Money Forward rejected the transfer type change",
+    },
+  );
+}
+
+export async function openPaseliTransferEditor(page: Page, mfId: string): Promise<void> {
+  try {
+    await page.locator(`#change_act_type_${mfId}`).click();
+    await page.locator("#user_asset_act_partner_account_id_hash").waitFor({ state: "visible" });
+  } catch {
+    throw new Error("Could not open the Money Forward transfer destination form.");
+  }
+}
+
+async function readTransferAccountOptions(page: Page): Promise<AccountOption[]> {
+  try {
+    const options = await page.evaluate(() => {
+      const select = document.querySelector<HTMLSelectElement>(
+        "#user_asset_act_partner_account_id_hash",
+      );
+      if (!select) return null;
+      return Array.from(select.options).map((option) => ({
+        value: option.value,
+        label: option.textContent ?? "",
+      }));
+    });
+    if (!options) throw new Error("missing options");
+    return options;
+  } catch {
+    throw new Error("Could not read Money Forward transfer destination options.");
+  }
+}
+
+export function selectPaseliTransferAccountHash(options: readonly AccountOption[]): string {
+  const paseliOptions = options.filter((option) => containsPaseli(option.label));
+  if (
+    paseliOptions.length !== 1 ||
+    !paseliOptions[0] ||
+    !paseliOptions[0].value ||
+    paseliOptions[0].value === "0"
+  ) {
+    throw new Error("Exactly one PASELI transfer destination must be available.");
+  }
+  return paseliOptions[0].value;
+}
+
+export async function getPaseliTransferAccountHash(page: Page): Promise<string> {
+  return selectPaseliTransferAccountHash(await readTransferAccountOptions(page));
+}
+
+export async function submitPaseliTransferTarget(page: Page, accountHash: string): Promise<void> {
+  const optionsResponse = await actAndExpectOk(
+    page,
+    (response) =>
+      response.url().includes("/cf/fetch_transfer") && response.request().method() === "POST",
+    () => page.locator("#user_asset_act_partner_account_id_hash").selectOption(accountHash),
+    {
+      failed: "Could not load Money Forward transfer destination options.",
+      rejected: "Money Forward rejected transfer destination options",
+    },
+  );
+  try {
+    const responseFailure = await optionsResponse.finished();
+    if (responseFailure) throw responseFailure;
+  } catch {
+    throw new Error("Money Forward transfer destination options response did not finish.");
+  }
+  try {
+    await page
+      .locator("[name='user_asset_act[partner_sub_account_id_hash]']")
+      .first()
+      .waitFor({ state: "attached" });
+    // The form has no reliable DOM signal that dependent account options have finished updating.
+    await page.waitForTimeout(2000);
+  } catch {
+    throw new Error("Money Forward transfer subaccount options did not become available.");
+  }
+
+  await actAndExpectOk(
+    page,
+    (response) => response.url().includes("/cf/update") && response.request().method() === "POST",
+    () => page.locator("#submit-button_type").click(),
+    {
+      failed: "Could not submit the Money Forward transfer destination.",
+      rejected: "Money Forward rejected the transfer destination",
+    },
+  );
+}
+
+export async function isPaseliTransferTarget(page: Page, mfId: string): Promise<boolean> {
+  try {
+    return await page.evaluate((id) => {
+      const row = document.querySelector<HTMLElement>(`#js-transaction-${CSS.escape(id)}`);
+      const target = row?.querySelector(".transfer_account_box");
+      if (!row || !target) return false;
+      return (
+        !document.querySelector(`#change_act_type_${CSS.escape(id)}`) &&
+        (target.textContent ?? "").normalize("NFKC").toLowerCase().includes("paseli")
+      );
+    }, mfId);
+  } catch {
+    throw new Error("Could not verify the Money Forward transfer destination.");
   }
 }

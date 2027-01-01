@@ -117,6 +117,128 @@ describe("crawler page structures", () => {
     });
   });
 
+  test("cash flowの未設定振替行に解除リンクがある", async ({ skip }) => {
+    await withNewPage(context, async (page) => {
+      await gotoPage(page, mfUrls.cashFlow, "/cf");
+      const detailTable = page.locator("#cf-detail-table");
+      await detailTable.waitFor({ state: "visible", timeout: 10000 });
+
+      // Production scans candidate rows across history; this read-only E2E checks one representative page.
+      const rowShape = await detailTable
+        .locator("tbody tr[id^='js-transaction-']")
+        .evaluateAll((rows) => {
+          for (const row of rows) {
+            const id = row.id.slice("js-transaction-".length);
+            if (!id) continue;
+            const marker = document.querySelector(`#change_act_type_${CSS.escape(id)}`);
+            if (!marker) continue;
+            return {
+              canDisableTransfer: Boolean(
+                row.querySelector(".js-switch-transfer[data-link*='change_type=disable_transfer']"),
+              ),
+            };
+          }
+          return null;
+        });
+
+      if (!rowShape) {
+        skip();
+        return;
+      }
+      expect(rowShape.canDisableTransfer).toBe(true);
+    });
+  });
+
+  test("cash flowの振替先フォームに必要な項目がある", async ({ skip }) => {
+    await withNewPage(context, async (page) => {
+      await gotoPage(page, mfUrls.cashFlow, "/cf");
+      const detailTable = page.locator("#cf-detail-table");
+      await detailTable.waitFor({ state: "visible", timeout: 10000 });
+
+      // Production scans all historical candidates; this read-only E2E inspects one current-page candidate.
+      const candidateId = await detailTable
+        .locator("tbody tr[id^='js-transaction-']")
+        .evaluateAll((rows) => {
+          for (const row of rows) {
+            const id = row.id.slice("js-transaction-".length);
+            if (!id) continue;
+            const marker = document.querySelector(`#change_act_type_${CSS.escape(id)}`);
+            const disableLink = row.querySelector(
+              ".js-switch-transfer[data-link*='change_type=disable_transfer']",
+            );
+            if (marker && disableLink) return id;
+          }
+          return null;
+        });
+
+      if (!candidateId) {
+        skip();
+        return;
+      }
+      await page.locator(`#change_act_type_${candidateId}`).click();
+
+      const destinationSelect = page.locator("#user_asset_act_partner_account_id_hash");
+      await destinationSelect.waitFor({ state: "visible", timeout: 10000 });
+      expect(await destinationSelect.count()).toBe(1);
+      const paseliOptionValue = await destinationSelect.locator("option").evaluateAll((options) => {
+        const option = options.find((candidate) =>
+          (candidate.textContent ?? "").normalize("NFKC").toLowerCase().includes("paseli"),
+        );
+        return option?.value ?? null;
+      });
+      if (!paseliOptionValue) {
+        skip();
+        return;
+      }
+
+      await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.url().includes("/cf/fetch_transfer") && response.request().method() === "POST",
+        ),
+        destinationSelect.selectOption(paseliOptionValue),
+      ]);
+      const subAccount = page
+        .locator("[name='user_asset_act[partner_sub_account_id_hash]']")
+        .first();
+      await subAccount.waitFor({ state: "attached", timeout: 10000 });
+      expect(await subAccount.count()).toBeGreaterThan(0);
+      const saveButton = page.locator("#submit-button_type");
+      await saveButton.waitFor({ state: "attached", timeout: 10000 });
+      expect(await saveButton.count()).toBe(1);
+    });
+  });
+
+  test("cash flowの振替切替リンクに有効な操作が指定されている", async ({ skip }) => {
+    await withNewPage(context, async (page) => {
+      await gotoPage(page, mfUrls.cashFlow, "/cf");
+      const detailTable = page.locator("#cf-detail-table");
+      await detailTable.waitFor({ state: "visible", timeout: 10000 });
+      const switchActions = await detailTable
+        .locator("tbody tr[id^='js-transaction-']")
+        .evaluateAll((rows) =>
+          rows.flatMap((row) =>
+            Array.from(
+              row.querySelectorAll(".js-switch-transfer"),
+              (link) => link.getAttribute("data-link") ?? "",
+            ),
+          ),
+        );
+
+      if (switchActions.length === 0) {
+        skip();
+        return;
+      }
+      expect(
+        switchActions.every(
+          (action) =>
+            action.includes("change_type=enable_transfer") ||
+            action.includes("change_type=disable_transfer"),
+        ),
+      ).toBe(true);
+    });
+  });
+
   test("monthly cash flowに月別収支の取得に必要な表構造が存在する", async () => {
     await withNewPage(context, async (page) => {
       await gotoPage(page, mfUrls.monthlyCashFlow, "/cf/monthly");

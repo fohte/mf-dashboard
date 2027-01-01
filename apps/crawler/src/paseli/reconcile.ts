@@ -135,7 +135,7 @@ export function findNewPaseliPaymentRow(
 
   if (matches.length !== 1 || !matches[0]) {
     throw new Error(
-      `PASELI payment confirmation failed for accounting month ${month} (crawlers transaction ID: ${payment.id}, matching rows: ${matches.length}).`,
+      `PASELI payment confirmation failed for accounting month ${month} (${matches.length} matching rows).`,
     );
   }
   return matches[0].mfId;

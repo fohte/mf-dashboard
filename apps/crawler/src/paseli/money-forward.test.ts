@@ -1,10 +1,58 @@
 import type { Page } from "playwright";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { selectPaseliAccountHash, submitPaseliPayment } from "./money-forward.js";
+import {
+  assertPaseliAccountOptionsAvailable,
+  selectPaseliAccountHash,
+  selectPaseliTransferAccountHash,
+  switchPaseliChargeToTransfer,
+  submitPaseliTransferTarget,
+  submitPaseliPayment,
+} from "./money-forward.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+type MoneyForwardResponse = Awaited<ReturnType<Page["waitForResponse"]>>;
+type WaitForResponseMock = (
+  predicate: (candidate: MoneyForwardResponse) => boolean,
+) => Promise<MoneyForwardResponse>;
+
+interface MockLocator {
+  click: () => Promise<void>;
+  first: () => { waitFor: () => Promise<void> };
+  locator: (selector: string) => { click: () => Promise<void> };
+  selectOption: () => Promise<void>;
+  waitFor: () => Promise<void>;
+}
+
+function response(
+  url: string,
+  method: string,
+  status = 200,
+  finished: () => Promise<Error | null> = async () => null,
+): MoneyForwardResponse {
+  return {
+    url: () => url,
+    request: () => ({ method: () => method }),
+    ok: () => status >= 200 && status < 300,
+    status: () => status,
+    finished,
+  } as MoneyForwardResponse;
+}
+
+function mockLocator(overrides: Partial<MockLocator> = {}): MockLocator {
+  return {
+    click: async () => undefined,
+    first: () => ({ waitFor: async () => undefined }),
+    locator: () => {
+      throw new Error("Unexpected nested locator.");
+    },
+    selectOption: async () => undefined,
+    waitFor: async () => undefined,
+    ...overrides,
+  };
+}
 
 describe("selectPaseliAccountHash", () => {
   test("returns the only PASELI account option", () => {
@@ -32,6 +80,213 @@ describe("selectPaseliAccountHash", () => {
         { value: "account-b", label: "PASELI (2,400円)" },
       ]),
     ).toThrow("Exactly one PASELI account must be available as a spending source.");
+  });
+
+  test("also requires a unique transfer destination before a charge can be changed", () => {
+    expect(() =>
+      assertPaseliAccountOptionsAvailable([
+        { value: "account-a", label: "PASELI (1,200円)" },
+        { value: "account-b", label: "PASELI Wallet" },
+      ]),
+    ).toThrow("Exactly one PASELI transfer destination must be available.");
+  });
+});
+
+describe("selectPaseliTransferAccountHash", () => {
+  test("returns the only normalized PASELI transfer destination", () => {
+    expect(
+      selectPaseliTransferAccountHash([
+        { value: "0", label: "None" },
+        { value: "account-a", label: "ｐａｓｅｌｉ Wallet" },
+      ]),
+    ).toBe("account-a");
+  });
+
+  test("fails when the destination is missing, ambiguous, or has no usable value", () => {
+    const expected = "Exactly one PASELI transfer destination must be available.";
+    expect(() => selectPaseliTransferAccountHash([{ value: "0", label: "None" }])).toThrow(
+      expected,
+    );
+    expect(() =>
+      selectPaseliTransferAccountHash([
+        { value: "account-a", label: "PASELI Wallet A" },
+        { value: "account-b", label: "PASELI Wallet B" },
+      ]),
+    ).toThrow(expected);
+    expect(() => selectPaseliTransferAccountHash([{ value: "", label: "PASELI Wallet" }])).toThrow(
+      expected,
+    );
+    expect(() => selectPaseliTransferAccountHash([{ value: "0", label: "PASELI Wallet" }])).toThrow(
+      expected,
+    );
+  });
+});
+
+describe("submitPaseliTransferTarget", () => {
+  test("waits for transfer options and destination save responses", async () => {
+    const events: string[] = [];
+    const responses = [
+      response("/cf/fetch_transfer", "GET"),
+      response("/cf/fetch_transfer", "POST", 200, async () => {
+        events.push("finished:fetch_transfer");
+        return null;
+      }),
+      response("/cf/update", "POST"),
+    ];
+    const waitForResponse = vi.fn<WaitForResponseMock>(
+      async (predicate: (candidate: MoneyForwardResponse) => boolean) => {
+        const match = responses.find(predicate);
+        if (!match) throw new Error("No matching response.");
+        return match;
+      },
+    );
+    const locator = vi.fn<(selector: string) => MockLocator>().mockImplementation((selector) => ({
+      selectOption: async () => {
+        events.push(`select:${selector}`);
+      },
+      click: async () => {
+        events.push(`click:${selector}`);
+      },
+      first: () => ({
+        waitFor: async () => {
+          events.push(`wait:first:${selector}`);
+        },
+      }),
+      locator: (child) => ({
+        click: async () => {
+          events.push(`click:${child}`);
+        },
+      }),
+      waitFor: async () => {
+        events.push(`wait:${selector}`);
+        if (selector === "[name='user_asset_act[partner_sub_account_id_hash]']") {
+          throw new Error("Strict mode: multiple matching form fields.");
+        }
+      },
+    }));
+    const page = {
+      waitForResponse,
+      locator,
+      waitForTimeout: async (milliseconds: number) => {
+        events.push(`delay:${milliseconds}`);
+      },
+    } as unknown as Page;
+
+    await submitPaseliTransferTarget(page, "account-a");
+
+    expect(waitForResponse).toHaveBeenCalledTimes(2);
+    expect(events).toEqual([
+      "select:#user_asset_act_partner_account_id_hash",
+      "finished:fetch_transfer",
+      "wait:first:[name='user_asset_act[partner_sub_account_id_hash]']",
+      "delay:2000",
+      "click:#submit-button_type",
+    ]);
+  });
+
+  test("does not save when the transfer options response fails to finish", async () => {
+    const optionsResponse = response(
+      "/cf/fetch_transfer",
+      "POST",
+      200,
+      async () => new Error("fixture response failure"),
+    );
+    const waitForResponse = vi.fn<WaitForResponseMock>(async (predicate) => {
+      if (!predicate(optionsResponse)) throw new Error("No matching response.");
+      return optionsResponse;
+    });
+    const save = vi.fn<() => Promise<void>>(async () => undefined);
+    const locator = vi.fn<(selector: string) => MockLocator>((selector) =>
+      mockLocator({
+        click: selector === "#submit-button_type" ? save : async () => undefined,
+      }),
+    );
+    const waitForTimeout = vi.fn<(milliseconds: number) => Promise<void>>(async () => undefined);
+    const page = { waitForResponse, locator, waitForTimeout } as unknown as Page;
+
+    await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
+      "Money Forward transfer destination options response did not finish.",
+    );
+
+    expect(save).not.toHaveBeenCalled();
+    expect(waitForTimeout).not.toHaveBeenCalled();
+  });
+
+  test("does not save when transfer options are rejected", async () => {
+    const waitForResponse = vi.fn<WaitForResponseMock>(
+      async (predicate: (candidate: MoneyForwardResponse) => boolean) => {
+        const rejected = response("/cf/fetch_transfer", "POST", 503);
+        if (!predicate(rejected)) throw new Error("No matching response.");
+        return rejected;
+      },
+    );
+    const click = vi.fn<() => Promise<void>>(async () => undefined);
+    const locator = vi.fn<(selector: string) => MockLocator>(() => mockLocator({ click }));
+    const page = {
+      waitForResponse,
+      locator,
+      waitForTimeout: async () => undefined,
+    } as unknown as Page;
+
+    await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
+      "Money Forward rejected transfer destination options (HTTP 503).",
+    );
+
+    expect(click).not.toHaveBeenCalled();
+    expect(waitForResponse).toHaveBeenCalledOnce();
+  });
+
+  test("reports a rejected destination save with its stage and status", async () => {
+    const responses = [response("/cf/fetch_transfer", "POST"), response("/cf/update", "POST", 422)];
+    const waitForResponse = vi.fn<WaitForResponseMock>(
+      async (predicate: (candidate: MoneyForwardResponse) => boolean) => {
+        const match = responses.find(predicate);
+        if (!match) throw new Error("No matching response.");
+        return match;
+      },
+    );
+    const locator = vi.fn<(selector: string) => MockLocator>(() => mockLocator());
+    const page = {
+      waitForResponse,
+      locator,
+      waitForTimeout: async () => undefined,
+    } as unknown as Page;
+
+    await expect(submitPaseliTransferTarget(page, "account-a")).rejects.toThrow(
+      "Money Forward rejected the transfer destination (HTTP 422).",
+    );
+    expect(waitForResponse).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("switchPaseliChargeToTransfer", () => {
+  test("uses the enable link and reports a rejected type change", async () => {
+    const selectors: string[] = [];
+    const waitForResponse = vi.fn<WaitForResponseMock>(
+      async (predicate: (candidate: MoneyForwardResponse) => boolean) => {
+        const rejected = response("/cf/change_type", "PUT", 409);
+        if (!predicate(rejected)) throw new Error("No matching response.");
+        return rejected;
+      },
+    );
+    const locator = vi.fn<(selector: string) => MockLocator>((selector) => {
+      selectors.push(selector);
+      return mockLocator({
+        locator: (child: string) => {
+          selectors.push(child);
+          return { click: async () => undefined };
+        },
+        click: async () => undefined,
+      });
+    });
+    const page = { waitForResponse, locator } as unknown as Page;
+
+    await expect(switchPaseliChargeToTransfer(page, "mf-a")).rejects.toThrow(
+      "Money Forward rejected the transfer type change (HTTP 409).",
+    );
+
+    expect(selectors).toContain(".js-switch-transfer[data-link*='change_type=enable_transfer']");
+    expect(waitForResponse).toHaveBeenCalledOnce();
   });
 });
 
