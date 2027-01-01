@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from "vitest";
 import { schema } from "../index";
 import {
   createTestDb,
@@ -898,20 +898,24 @@ describe("getYearToDateSummary", () => {
   });
 
   it("yearを指定しない場合は現在年を使用する", async () => {
-    const accountId = await createTestAccount("Bank A");
-    const currentYear = new Date().getFullYear();
-    await createTransaction({
-      accountId,
-      date: `${currentYear}-01-15`,
-      amount: 100000,
-      type: "income",
-      category: "給与",
-    });
+    vi.useFakeTimers({ now: new Date("2025-12-31T15:00:00.000Z") });
+    try {
+      const accountId = await createTestAccount("Bank A");
+      await createTransaction({
+        accountId,
+        date: "2026-01-15",
+        amount: 100000,
+        type: "income",
+        category: "給与",
+      });
 
-    const result = await getYearToDateSummary(undefined, db);
+      const result = await getYearToDateSummary(undefined, db);
 
-    expect(result.year).toBe(currentYear);
-    expect(result.totalIncome).toBe(100000);
+      expect(result.year).toBe(2026);
+      expect(result.totalIncome).toBe(100000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("異なる年のデータは含まれない", async () => {
@@ -1168,23 +1172,25 @@ describe("getExpenseByFixedVariable", () => {
 
 describe("getLatestMonthlySummary", () => {
   it("最新月のサマリーを返す", async () => {
-    const accountId = await createTestAccount("Bank A");
-    const now = new Date();
-    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    vi.useFakeTimers({ now: new Date("2025-12-31T15:00:00.000Z") });
+    try {
+      const accountId = await createTestAccount("Bank A");
+      await createTransaction({
+        accountId,
+        date: "2026-01-15",
+        amount: 100000,
+        type: "income",
+        category: "給与",
+      });
 
-    await createTransaction({
-      accountId,
-      date: `${currentMonth}-15`,
-      amount: 100000,
-      type: "income",
-      category: "給与",
-    });
+      const result = await getLatestMonthlySummary(undefined, db);
 
-    const result = await getLatestMonthlySummary(undefined, db);
-
-    expect(result).toBeDefined();
-    expect(result!.month).toBe(currentMonth);
-    expect(result!.totalIncome).toBe(100000);
+      expect(result).toBeDefined();
+      expect(result!.month).toBe("2026-01");
+      expect(result!.totalIncome).toBe(100000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("グループがない場合はundefinedを返す", async () => {
@@ -1196,22 +1202,24 @@ describe("getLatestMonthlySummary", () => {
 
 describe("getMonthlySummaries", () => {
   it("全ての月のサマリーを返す", async () => {
-    const accountId = await createTestAccount("Bank A");
-    const now = new Date();
-    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    vi.useFakeTimers({ now: new Date("2025-12-31T15:00:00.000Z") });
+    try {
+      const accountId = await createTestAccount("Bank A");
+      await createTransaction({
+        accountId,
+        date: "2026-01-15",
+        amount: 100000,
+        type: "income",
+        category: "給与",
+      });
 
-    await createTransaction({
-      accountId,
-      date: `${currentMonth}-15`,
-      amount: 100000,
-      type: "income",
-      category: "給与",
-    });
+      const result = await getMonthlySummaries(undefined, db);
 
-    const result = await getMonthlySummaries(undefined, db);
-
-    expect(result.length).toBeGreaterThanOrEqual(1);
-    expect(result[0].month).toBe(currentMonth);
+      expect(result.length).toBeGreaterThanOrEqual(1);
+      expect(result[0].month).toBe("2026-01");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("limitを指定すると件数が制限される", async () => {
@@ -1243,21 +1251,23 @@ describe("getMonthlySummaries", () => {
 
 describe("getAvailableMonths", () => {
   it("利用可能な月のリストを返す", async () => {
-    const accountId = await createTestAccount("Bank A");
-    const now = new Date();
-    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    vi.useFakeTimers({ now: new Date("2025-12-31T15:00:00.000Z") });
+    try {
+      const accountId = await createTestAccount("Bank A");
+      await createTransaction({
+        accountId,
+        date: "2026-01-15",
+        amount: 100000,
+        type: "income",
+      });
 
-    await createTransaction({
-      accountId,
-      date: `${currentMonth}-15`,
-      amount: 100000,
-      type: "income",
-    });
+      const result = await getAvailableMonths(undefined, db);
 
-    const result = await getAvailableMonths(undefined, db);
-
-    expect(result.length).toBeGreaterThanOrEqual(1);
-    expect(result[0].month).toBe(currentMonth);
+      expect(result.length).toBeGreaterThanOrEqual(1);
+      expect(result[0].month).toBe("2026-01");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("グループがない場合は空配列を返す", async () => {
