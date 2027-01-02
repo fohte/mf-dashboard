@@ -1,0 +1,149 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { mfUrls } from "@mf-dashboard/meta/urls";
+import { chromium, type Page } from "playwright";
+import { loginWithAuthState } from "./auth/login.js";
+import { createBrowserContext } from "./browser/context.js";
+import {
+  acquireCrawlerRunLock,
+  CrawlerAlreadyRunningError,
+  EXPENSE_LOCK_SOURCE,
+} from "./crawler-run-lock.js";
+import { getCrawlerRunStatePath } from "./crawler-run-state.js";
+import { error } from "./logger.js";
+import { captureExceptionOnce } from "./observability.js";
+import { scrapeCategoryCandidates } from "./scrapers/category-candidates.js";
+import { readSpendingSourceOptions } from "./transaction-import/money-forward.js";
+
+const DEADLINE_MS = 5 * 60 * 1000;
+const RESPONSE_WAIT_MS = 45 * 1000;
+const FRESH_MS = 10 * 60 * 1000;
+
+export interface ExpenseOptions {
+  sources: string[];
+  categories: { category: string; subCategory: string }[];
+}
+
+export type SavedExpenseOptions = ExpenseOptions & { fetchedAt: string };
+
+function getExpenseOptionsPath(): string {
+  const statePath = process.env.CRAWLER_STATE_PATH ?? getCrawlerRunStatePath();
+  return path.join(path.dirname(statePath), "expense-options.json");
+}
+
+// A missing or broken file only means the options have to be read again.
+async function readSavedOptions(filePath: string): Promise<SavedExpenseOptions | null> {
+  try {
+    const saved = JSON.parse(await readFile(filePath, "utf8")) as SavedExpenseOptions;
+    const valid =
+      !Number.isNaN(Date.parse(saved.fetchedAt)) &&
+      saved.sources.every((source) => typeof source === "string") &&
+      saved.categories.every(
+        (item) => typeof item.category === "string" && typeof item.subCategory === "string",
+      );
+    return valid ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveOptions(filePath: string, options: SavedExpenseOptions): Promise<void> {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const temporaryPath = `${filePath}.tmp`;
+  await writeFile(temporaryPath, JSON.stringify(options), { mode: 0o600 });
+  await rename(temporaryPath, filePath);
+}
+
+// The balance changes over time, so it is not part of the name.
+export function toSourceName(label: string): string {
+  return label.replace(/\s*[(（][^()（）]*円[)）]\s*$/, "").trim();
+}
+
+export async function readExpenseOptions(page: Page): Promise<ExpenseOptions> {
+  await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
+  await page
+    .locator("#user_asset_act_sub_account_id_hash")
+    .first()
+    .waitFor({ state: "attached", timeout: 30000 });
+  const sources = (await readSpendingSourceOptions(page)).map(({ label }) => toSourceName(label));
+  const categories = (await scrapeCategoryCandidates(page))
+    .filter(({ isIncome }) => !isIncome)
+    .map(({ largeCategoryName, middleCategoryName }) => ({
+      category: largeCategoryName,
+      subCategory: middleCategoryName,
+    }));
+  return { sources, categories };
+}
+
+export async function loadExpenseOptions(deadlineMs = DEADLINE_MS): Promise<ExpenseOptions> {
+  const browser = await chromium.launch({ headless: true, timeout: 30000 });
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Reading expense options timed out.")), deadlineMs);
+  });
+  const read = async () => {
+    const context = await createBrowserContext(browser, { useAuthState: true });
+    const page = await context.newPage();
+    await loginWithAuthState(page, context);
+    return readExpenseOptions(page);
+  };
+  try {
+    return await Promise.race([read(), deadline]);
+  } finally {
+    clearTimeout(timer);
+    await browser.close();
+  }
+}
+
+export function createExpenseOptionsService({
+  load = loadExpenseOptions,
+  acquireLock = () => acquireCrawlerRunLock(EXPENSE_LOCK_SOURCE),
+  filePath = getExpenseOptionsPath(),
+  waitMs = RESPONSE_WAIT_MS,
+} = {}): () => Promise<SavedExpenseOptions | "processing"> {
+  // A failed read stays here until one request has received the failure.
+  let pending: Promise<SavedExpenseOptions> | null = null;
+
+  async function fetchOptions(): Promise<SavedExpenseOptions> {
+    const lock = await acquireLock();
+    try {
+      const options = { ...(await load()), fetchedAt: new Date().toISOString() };
+      await saveOptions(filePath, options);
+      return options;
+    } catch (err) {
+      error("Failed to read expense options:", err);
+      captureExceptionOnce(err);
+      throw err;
+    } finally {
+      await lock.release();
+    }
+  }
+
+  return async () => {
+    const saved = await readSavedOptions(filePath);
+    if (saved && Date.now() - Date.parse(saved.fetchedAt) <= FRESH_MS) return saved;
+
+    if (!pending) {
+      pending = fetchOptions().then((options) => {
+        pending = null;
+        return options;
+      });
+      pending.catch(() => {});
+    }
+
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<"processing">((resolve) => {
+      timer = setTimeout(() => resolve("processing"), waitMs);
+    });
+    try {
+      return await Promise.race([pending, timeout]);
+    } catch (err) {
+      pending = null;
+      // Old options are better than none while the crawler is running.
+      if (saved && err instanceof CrawlerAlreadyRunningError) return saved;
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
