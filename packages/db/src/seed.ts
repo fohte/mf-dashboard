@@ -31,6 +31,7 @@ import {
   institutionCategoryDefs,
 } from "./seed/accounts";
 import { seedAssetHistory } from "./seed/asset-history";
+import { seedCashFlowPeriods } from "./seed/cash-flow-periods";
 import { calculateHoldingTotals, holdingDefs } from "./seed/holdings";
 import { seedInsights } from "./seed/insights";
 import {
@@ -449,6 +450,8 @@ await db.transaction(async (tx) => {
 });
 
 console.log(`取引件数: ${allTransactions.length}`);
+
+await seedCashFlowPeriods(db, range, now);
 
 // ---------------------------------------------------------------------------
 // 7. asset_history (日次)

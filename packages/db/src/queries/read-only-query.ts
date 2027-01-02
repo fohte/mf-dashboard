@@ -148,6 +148,7 @@ export function describeDatabaseSchema(): string {
     .join("\n");
 
   const transactions = getTableName(schema.transactions);
+  const cashFlowPeriodsTable = getTableName(schema.cashFlowPeriods);
   const groupAccounts = getTableName(schema.groupAccounts);
   const holdings = getTableName(schema.holdings);
   const holdingValues = getTableName(schema.holdingValues);
@@ -174,6 +175,7 @@ export function describeDatabaseSchema(): string {
 - 未取得日の振替のうち、振替元または振替先の口座IDが未解決のものはchat query sandboxから除外済みであり、収入・支出へ集計しない
 - chat query sandboxのaccounts・holdings・transactionsにあるmf_idは匿名化のため常にNULL。件数にはidを使用する
 - 月はsubstr(${transactions}.${schema.transactions.date.name}, 1, 7)でYYYY-MMとして取得できる
+- ${cashFlowPeriodsTable}は現在グループの取引を取得済みの日付範囲(${schema.cashFlowPeriods.periodStart.name}から${schema.cashFlowPeriods.periodEnd.name}まで、両端を含む)。範囲内で明細がない日は0円、どの範囲にも含まれず明細もない期間は未取得であり、0円や0件と回答してはいけない。${schema.cashFlowPeriods.month.name}は会計期間名で暦月とずれることがあるため、取得状況は日付範囲で判定する
 - ${schema.transactions.category.name}が大カテゴリ、${schema.transactions.subCategory.name}が中カテゴリ、${schema.transactions.description.name}が個別明細の内容
 - chat query sandboxの${transactions}は保存済みグループ表示期間内では表示された明細に限定され、未取得日では現在グループの振替元または振替先口座に関係する行へ限定済み。group_id = '0'では、解約済み口座の行と、${transactions}.${schema.transactions.accountId.name}がNULLの収入・支出も含む(NULLの振替は含まない)。accountsに無い行を落とさないため、収支・分類別の集計でaccountsを内部結合しない。表示済みの明細は口座が${groupAccounts}に含まれない場合や${schema.transactions.accountId.name}がNULLの場合もあるため、${transactions}を${groupAccounts}で絞り直さない
 - 現在グループの保有資産も${holdings}.${schema.holdings.accountId.name}を${groupAccounts}経由で絞る
@@ -439,6 +441,20 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
     "captured_period.period_start",
     "captured_period.period_end",
   );
+  const cashFlowPeriods =
+    groupId === GLOBAL_SNAPSHOT_GROUP_ID
+      ? "SELECT * FROM source.cash_flow_periods"
+      : `SELECT
+          id,
+          month,
+          period_start,
+          period_end,
+          (SELECT COUNT(*) FROM source.group_cash_flow_items items WHERE items.period_id = periods.id)
+            AS transaction_count,
+          created_at,
+          updated_at
+        FROM source.group_cash_flow_periods periods
+        WHERE group_id = ${selectedGroup}`;
   return `
     ATTACH DATABASE ${sourceDatabase} AS source;
     BEGIN;
@@ -653,6 +669,8 @@ function createScopedDatabaseSql(databasePath: string, groupId: string): string 
           OR source.transactions.type <> 'transfer'
           OR (account_id IS NOT NULL AND transfer_target_account_id IS NOT NULL)
         );
+    CREATE TABLE cash_flow_periods AS
+      ${cashFlowPeriods};
     CREATE TABLE asset_history AS
       SELECT * FROM source.asset_history WHERE id IN (${assetHistoryIds});
     CREATE TABLE asset_history_categories AS

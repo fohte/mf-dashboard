@@ -41,7 +41,7 @@ export async function getGroupCashFlowPeriodRanges(
 }
 
 /** 除外条件は明細の行ごとに期間の数だけ評価されるため、連続する期間はまとめる。 */
-function mergePeriods(periods: GroupCashFlowPeriodRange[]) {
+export function mergePeriods(periods: Array<{ periodStart: string; periodEnd: string }>) {
   const merged: Array<{ periodStart: string; periodEnd: string }> = [];
   for (const { periodStart, periodEnd } of [...periods].sort((a, b) =>
     a.periodStart.localeCompare(b.periodStart),
@@ -84,9 +84,12 @@ function buildViewPeriodJoinCondition(groupId: string, hasDateRange = false) {
   );
 }
 
-export async function getGroupCashFlowViewYears(db: Db, groupId: string) {
+/** Distinct years (length 4) or months (length 7) of the transactions in the saved views. */
+export async function getGroupCashFlowViewDatePrefixes(db: Db, groupId: string, length: 4 | 7) {
   return db
-    .selectDistinct({ year: sql<string>`substr(${schema.transactions.date}, 1, 4)` })
+    .selectDistinct({
+      prefix: sql<string>`substr(${schema.transactions.date}, 1, ${sql.raw(String(length))})`,
+    })
     .from(schema.transactions)
     .innerJoin(
       schema.groupCashFlowItems,

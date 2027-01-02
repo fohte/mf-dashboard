@@ -1,3 +1,4 @@
+import { getJstYearMonthKey } from "@mf-dashboard/date-utils";
 import { getLatestMonthlySummary } from "@mf-dashboard/db";
 import { getTransactionsByMonth } from "@mf-dashboard/db";
 import { Calendar } from "lucide-react";
@@ -15,7 +16,8 @@ interface MonthlyBalanceCardProps {
 export async function MonthlyBalanceCard({ className, groupId }: MonthlyBalanceCardProps) {
   const summary = await getLatestMonthlySummary(groupId);
 
-  if (!summary) {
+  // The newest listed month is older than the current one until this month is fetched.
+  if (!summary || summary.month !== getJstYearMonthKey()) {
     return <EmptyState icon={Calendar} title="今月の収支" />;
   }
 

@@ -1,8 +1,11 @@
+import { getJstYearMonthKey } from "@mf-dashboard/date-utils";
 import { getLatestMonthlySummary } from "@mf-dashboard/db";
 import { getTransactionsByMonth } from "@mf-dashboard/db";
 import type { Meta, StoryObj } from "@storybook/nextjs-vite";
 import { mocked } from "storybook/test";
 import { MonthlyBalanceCard } from "./monthly-balance-card";
+
+const currentMonth = getJstYearMonthKey();
 
 const meta = {
   title: "Info/MonthlyBalanceCard",
@@ -16,10 +19,11 @@ type Story = StoryObj<typeof meta>;
 export const Default: Story = {
   beforeEach() {
     mocked(getLatestMonthlySummary).mockResolvedValue({
-      month: "2025-04",
+      month: currentMonth,
       totalIncome: 350000,
       totalExpense: 220000,
       netIncome: 130000,
+      coverage: "complete",
     });
     mocked(getTransactionsByMonth).mockResolvedValue([]);
   },
@@ -28,10 +32,11 @@ export const Default: Story = {
 export const WithRecentTransactions: Story = {
   beforeEach() {
     mocked(getLatestMonthlySummary).mockResolvedValue({
-      month: "2025-04",
+      month: currentMonth,
       totalIncome: 350000,
       totalExpense: 220000,
       netIncome: 130000,
+      coverage: "complete",
     });
     mocked(getTransactionsByMonth).mockResolvedValue([
       {
@@ -86,10 +91,11 @@ export const WithRecentTransactions: Story = {
 export const Deficit: Story = {
   beforeEach() {
     mocked(getLatestMonthlySummary).mockResolvedValue({
-      month: "2025-04",
+      month: currentMonth,
       totalIncome: 200000,
       totalExpense: 280000,
       netIncome: -80000,
+      coverage: "complete",
     });
     mocked(getTransactionsByMonth).mockResolvedValue([
       {
@@ -144,10 +150,11 @@ export const Deficit: Story = {
 export const NoTransactions: Story = {
   beforeEach() {
     mocked(getLatestMonthlySummary).mockResolvedValue({
-      month: "2025-04",
+      month: currentMonth,
       totalIncome: 0,
       totalExpense: 0,
       netIncome: 0,
+      coverage: "complete",
     });
     mocked(getTransactionsByMonth).mockResolvedValue([]);
   },

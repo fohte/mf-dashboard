@@ -50,6 +50,7 @@ const STAGE1_SYSTEM_PROMPT = `あなたはプロの個人財務アドバイザ�
 ## 重要: データの前提
 今日は\${today}です。分析データは確定月のみです（当月\${currentMonth}のデータは除外済み）。
 最新の確定月は**\${latestConfirmedMonth}**です。「前月比」等は具体的な月名（例: 「\${latestConfirmedMonth}は\${previousMonth}比で…」）で記述してください。
+未取得の月があるとツールの最新月が上記より古くなります。その場合はツールの結果にある月名を使ってください。
 
 ## 必須手順（すべて実行すること）
 1. getFinancialMetrics — 全体メトリクス（貯蓄・投資・支出・成長・収支・負債・ヘルススコア）を取得

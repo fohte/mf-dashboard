@@ -14,6 +14,7 @@ import {
   getAssetBreakdownByCategory,
 } from "../index";
 import { resolveGroupId } from "../shared/group-filter";
+import { getAvailableMonths } from "./summary";
 
 // ============================================================================
 // 型定義
@@ -137,13 +138,24 @@ interface CollectedData {
     totalAssets: number;
     change: number;
   }>;
+  /** Months to average over, oldest first. */
+  months: string[];
 }
 
 async function collectData(groupId: string, db: Db): Promise<CollectedData> {
   const dateThreshold = getDateThreshold();
 
   const holdingsRaw = await getHoldingsWithLatestValues(groupId, db);
-  const transactionsRaw = await getTransactions({ groupId, startDate: dateThreshold }, db);
+  const thresholdMonth = dateThreshold.slice(0, 7);
+  const currentMonth = getJstYearMonthKey();
+  // Unfetched months are not in the list, so they do not lower the averages.
+  const months = (await getAvailableMonths(groupId, db))
+    .map(({ month }) => month)
+    .filter((month) => month >= thresholdMonth && month < currentMonth)
+    .reverse();
+  const monthSet = new Set(months);
+  // Start at the first day, so that every counted month is summed as a whole.
+  const transactionsRaw = await getTransactions({ groupId, startDate: `${thresholdMonth}-01` }, db);
   const assetHistoryRaw = await getAssetHistory({ groupId }, db);
   const totalAssets = (await getLatestTotalAssets(groupId, db)) ?? 0;
   const categoryBreakdown = await getAssetBreakdownByCategory(groupId, db);
@@ -170,10 +182,9 @@ async function collectData(groupId: string, db: Db): Promise<CollectedData> {
       amount: h.amount ?? 0,
     }));
 
-  const currentMonth = getJstYearMonthKey();
   const transactions = transactionsRaw
     .filter((t) => !t.isExcludedFromCalculation)
-    .filter((t) => t.date.slice(0, 7) !== currentMonth)
+    .filter((t) => monthSet.has(t.date.slice(0, 7)))
     .map((t) => ({
       date: t.date,
       category: t.category,
@@ -189,23 +200,18 @@ async function collectData(groupId: string, db: Db): Promise<CollectedData> {
       change: h.change,
     }));
 
-  return { totalAssets, liquidAssets, holdings, liabilities, transactions, assetHistory };
+  return { totalAssets, liquidAssets, holdings, liabilities, transactions, assetHistory, months };
 }
 
 // ============================================================================
 // Calculators
 // ============================================================================
 
-function countUniqueMonths(dates: string[]): number {
-  const months = new Set(dates.map((d) => d.slice(0, 7)));
-  return months.size;
-}
-
 function calculateSavings(data: CollectedData): AnalyticsMetrics["savings"] {
   const { totalAssets, liquidAssets, transactions } = data;
   const expenses = transactions.filter((t) => t.type === "expense");
   const totalExpenses = expenses.reduce((sum, t) => sum + t.amount, 0);
-  const monthsCount = countUniqueMonths(expenses.map((t) => t.date));
+  const monthsCount = data.months.length;
   const monthlyExpenseAvg = monthsCount > 0 ? Math.round(totalExpenses / monthsCount) : 0;
   const emergencyFundMonths =
     monthlyExpenseAvg > 0 ? Math.round((liquidAssets / monthlyExpenseAvg) * 10) / 10 : 0;
@@ -272,7 +278,7 @@ function calculateSpending(data: CollectedData): AnalyticsMetrics["spending"] {
   }
 
   const totalExpenses = Object.values(byCategory).reduce((sum, v) => sum + v, 0);
-  const monthsCount = countUniqueMonths(expenses.map((t) => t.date));
+  const monthsCount = data.months.length;
   const monthlyAverage = monthsCount > 0 ? Math.round(totalExpenses / monthsCount) : 0;
 
   const topCategories = Object.entries(byCategory)
@@ -284,7 +290,7 @@ function calculateSpending(data: CollectedData): AnalyticsMetrics["spending"] {
     .sort((a, b) => b.amount - a.amount)
     .slice(0, 5);
 
-  const anomalies = detectAnomalies(transactions);
+  const anomalies = detectAnomalies(transactions, data.months);
 
   return {
     monthlyAverage,
@@ -301,18 +307,19 @@ function calculateSpending(data: CollectedData): AnalyticsMetrics["spending"] {
 
 function detectAnomalies(
   transactions: CollectedData["transactions"],
+  months: string[],
 ): AnalyticsMetrics["spending"]["anomalies"] {
-  const byMonthCategory: Record<string, Record<string, number>> = {};
+  const byMonthCategory: Record<string, Record<string, number>> = Object.fromEntries(
+    months.map((month) => [month, {}]),
+  );
 
   for (const t of transactions) {
     if (t.type !== "expense") continue;
     const month = t.date.slice(0, 7);
     const category = t.category ?? "未分類";
-    if (!byMonthCategory[month]) byMonthCategory[month] = {};
     byMonthCategory[month][category] = (byMonthCategory[month][category] ?? 0) + t.amount;
   }
 
-  const months = Object.keys(byMonthCategory).sort();
   if (months.length < 3) return [];
 
   const latestMonth = months[months.length - 1];
@@ -434,11 +441,12 @@ function calculateGrowth(data: CollectedData): AnalyticsMetrics["growth"] {
 
 function calculateBalance(data: CollectedData): AnalyticsMetrics["balance"] {
   const { transactions } = data;
-  const byMonth: Record<string, { income: number; expense: number }> = {};
+  const byMonth: Record<string, { income: number; expense: number }> = Object.fromEntries(
+    data.months.map((month) => [month, { income: 0, expense: 0 }]),
+  );
 
   for (const t of transactions) {
     const month = t.date.slice(0, 7);
-    if (!byMonth[month]) byMonth[month] = { income: 0, expense: 0 };
     if (t.type === "income") {
       byMonth[month].income += t.amount;
     } else if (t.type === "expense") {

@@ -359,7 +359,7 @@ test.describe("App flows", () => {
       await test.step(`Render the empty month state for ${path}`, async () => {
         await page.goto(path);
         await expectHeading(page, "収支 - 1900年1月");
-        await expect(page.getByText("データがありません").first()).toBeVisible();
+        await expect(page.getByText("この月の取引履歴はまだ取得していません")).toBeVisible();
       });
     }
 

@@ -1,4 +1,4 @@
-import { getJstYearMonthKey } from "@mf-dashboard/date-utils";
+import { getJstYearMonthKey, shiftYearMonthKey } from "@mf-dashboard/date-utils";
 
 export function calcChangeRate(current: number, previous: number): number | null {
   if (previous === 0) return null;
@@ -65,6 +65,18 @@ export function getCurrentMonth(): string {
 export function excludeCurrentMonth<T extends { month: string }>(items: T[]): T[] {
   const currentMonth = getCurrentMonth();
   return items.filter((item) => item.month !== currentMonth);
+}
+
+/**
+ * @param items newest first
+ * @returns the run from the newest item up to the first missing month, so that no
+ * comparison spans an unfetched month
+ */
+export function takeContiguousMonths<T extends { month: string }>(items: T[]): T[] {
+  const gap = items.findIndex(
+    (item, i) => i > 0 && item.month !== shiftYearMonthKey(items[i - 1]!.month, -1),
+  );
+  return gap === -1 ? items : items.slice(0, gap);
 }
 
 export function calcLinearSlope(values: number[]): number {

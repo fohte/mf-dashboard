@@ -4,7 +4,7 @@ import {
   buildUncoveredGroupCashFlowDateCondition,
   getGroupCashFlowPeriodRanges,
   getGroupCashFlowViewTransactions,
-  getGroupCashFlowViewYears,
+  getGroupCashFlowViewDatePrefixes,
 } from "../shared/group-cash-flow-view";
 import {
   buildGroupAccountCondition,
@@ -217,9 +217,13 @@ export async function getTransactionYears(groupIdParam?: string, db: Db = getDb(
       ),
     )
     .all();
-  const savedViewYears = periods.length === 0 ? [] : await getGroupCashFlowViewYears(db, groupId);
+  const savedViewYears =
+    periods.length === 0 ? [] : await getGroupCashFlowViewDatePrefixes(db, groupId, 4);
 
-  return [...new Set([...uncoveredYears, ...savedViewYears].map(({ year }) => year))].sort((a, b) =>
-    b.localeCompare(a),
-  );
+  return [
+    ...new Set([
+      ...uncoveredYears.map(({ year }) => year),
+      ...savedViewYears.map(({ prefix }) => prefix),
+    ]),
+  ].sort((a, b) => b.localeCompare(a));
 }

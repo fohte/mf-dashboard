@@ -74,6 +74,7 @@ export async function openExistingDb(): Promise<{ db: Db; close: () => void } | 
 export { schema };
 
 // Shared utilities
+export * from "./shared/cash-flow-coverage";
 export * from "./shared/group-filter";
 export * from "./shared/transfer";
 export * from "./shared/utils";
