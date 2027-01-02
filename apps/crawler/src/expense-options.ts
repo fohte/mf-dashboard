@@ -63,6 +63,27 @@ export function toSourceName(label: string): string {
   return label.replace(/\s*[(（][^()（）]*\d\s*円[)）]\s*$/, "").trim();
 }
 
+/** Whether the saved options are recent enough to stand for the current Money Forward forms. */
+export function isFresh(saved: SavedExpenseOptions): boolean {
+  return Date.now() - Date.parse(saved.fetchedAt) <= FRESH_MS;
+}
+
+/** Why the names cannot be resolved with `options`, or null when they can. */
+export function findUnknownOption(
+  expense: { source: string; category?: string | null; subCategory?: string | null },
+  options: ExpenseOptions,
+) {
+  if (options.sources.filter((source) => source === expense.source).length !== 1) {
+    return { reason: "unknown_source", candidates: { sources: options.sources } };
+  }
+  const matches = options.categories.filter(
+    (item) => item.category === expense.category && item.subCategory === expense.subCategory,
+  );
+  return expense.category && matches.length !== 1
+    ? { reason: "unknown_category", candidates: { categories: options.categories } }
+    : null;
+}
+
 async function readForms(page: Page): Promise<ExpenseOptions> {
   // The selected group can limit the accounts that the form offers.
   await switchGroup(page, NO_GROUP_ID);
@@ -197,7 +218,7 @@ export function createExpenseOptionsService({
 
   return async () => {
     const saved = await readSavedOptions(filePath);
-    if (saved && Date.now() - Date.parse(saved.fetchedAt) <= FRESH_MS) return saved;
+    if (saved && isFresh(saved)) return saved;
 
     if (!pending || Date.now() - pending.failedAt > FAILURE_KEEP_MS) {
       const attempt = { result: fetchOptions(), failedAt: Number.POSITIVE_INFINITY };

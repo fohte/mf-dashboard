@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import { getJstTodayIsoDate } from "@mf-dashboard/date-utils";
 import { type Db, openExistingDb } from "@mf-dashboard/db";
 import {
@@ -14,17 +15,23 @@ import {
   CrawlerAlreadyRunningError,
   EXPENSE_LOCK_SOURCE,
 } from "./crawler-run-lock.js";
-import { getExpenseOptionsPath, readSavedOptions } from "./expense-options.js";
+import {
+  findUnknownOption,
+  getExpenseOptionsPath,
+  isFresh,
+  readSavedOptions,
+} from "./expense-options.js";
 import { error } from "./logger.js";
 import { processManualExpense, type WithDb } from "./manual-expense-registration.js";
 import { captureExceptionOnce } from "./observability.js";
+import { isIsoDate } from "./transaction-import/api.js";
 import { getImportedHistoryRange } from "./transaction-import/importer.js";
 import { normalizeImportedDescription } from "./transaction-import/reconcile.js";
 import { notifyWebRefresh } from "./web-refresh.js";
 
-// Below the MCP server's request timeout, so that it receives "processing" instead of aborting.
+// Below the MCP server's request timeout, so that it receives the unfinished state instead of
+// aborting.
 const RESPONSE_WAIT_MS = 45 * 1000;
-const POLL_MS = 500;
 const LOCK_RETRY_MS = 5000;
 // Longer than the retry interval of a scheduled run that is waiting for the lock.
 const NEXT_ITEM_DELAY_MS = 2000;
@@ -59,15 +66,6 @@ export interface ExpenseRegistration {
   sync: ManualExpense["syncStatus"];
 }
 
-function isCalendarDate(value: string): boolean {
-  const date = new Date(`${value}T00:00:00Z`);
-  return (
-    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-    !Number.isNaN(date.getTime()) &&
-    date.toISOString().slice(0, 10) === value
-  );
-}
-
 const isText = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "";
 
@@ -81,7 +79,7 @@ export function parseExpenseInput(body: unknown): ExpenseInput | string {
   if (
     date !== undefined &&
     (typeof date !== "string" ||
-      !isCalendarDate(date) ||
+      !isIsoDate(date) ||
       date > getJstTodayIsoDate() ||
       date < getImportedHistoryRange().from)
   ) {
@@ -181,7 +179,6 @@ export function createManualExpenseService({
   acquireLock = () => acquireCrawlerRunLock(EXPENSE_LOCK_SOURCE),
   optionsPath = getExpenseOptionsPath(),
   waitMs = RESPONSE_WAIT_MS,
-  pollMs = POLL_MS,
   lockRetryMs = LOCK_RETRY_MS,
   nextItemDelayMs = NEXT_ITEM_DELAY_MS,
 } = {}) {
@@ -189,6 +186,8 @@ export function createManualExpenseService({
   let working = false;
   let requested = false;
   let currentId: string | null = null;
+  // Emits the request ID when the worker has finished with it.
+  const handled = new EventEmitter();
 
   /** Acceptance is serialized, so that concurrent requests see each other. */
   function serialize<T>(run: () => Promise<T>): Promise<T> {
@@ -202,18 +201,10 @@ export function createManualExpenseService({
     input: ExpenseInput,
     date: string,
   ): Promise<Pick<ManualExpense, "reason" | "candidates"> | null> {
+    // Stale options could reject a source added since then; the live form decides in that case.
     const options = await readSavedOptions(optionsPath);
-    if (options) {
-      if (options.sources.filter((source) => source === input.source).length !== 1) {
-        return { reason: "unknown_source", candidates: { sources: options.sources } };
-      }
-      const matches = options.categories.filter(
-        (item) => item.category === input.category && item.subCategory === input.subCategory,
-      );
-      if (input.category && matches.length !== 1) {
-        return { reason: "unknown_category", candidates: { categories: options.categories } };
-      }
-    }
+    const unknown = options && isFresh(options) ? findUnknownOption(input, options) : null;
+    if (unknown) return unknown;
 
     const duplicated = all.some(
       (other) =>
@@ -313,6 +304,7 @@ export function createManualExpenseService({
       }
     } finally {
       currentId = null;
+      handled.emit(requestId);
     }
   }
 
@@ -367,24 +359,33 @@ export function createManualExpenseService({
   /** Returns "mismatch" when the request ID was used for different content. */
   async function register(input: ExpenseInput): Promise<ExpenseRegistration | "mismatch"> {
     if (!(await accept(input))) return "mismatch";
-    kick();
 
-    const deadline = Date.now() + waitMs;
-    while (true) {
+    const read = async () => {
       const registration = await get(input.requestId);
       if (!registration) throw new Error("The accepted expense disappeared.");
-      const finished =
-        currentId !== input.requestId &&
-        registration.status !== "queued" &&
-        registration.status !== "processing";
-      if (finished || Date.now() >= deadline) return registration;
-      await sleep(pollMs);
-    }
+      return registration;
+    };
+    // Subscribed before the worker starts, so that a quick finish is not missed.
+    const done = once(handled, input.requestId, { signal: AbortSignal.timeout(waitMs) }).catch(
+      (err: unknown) => {
+        if ((err as Error).name !== "AbortError") throw err;
+      },
+    );
+    kick();
+
+    const registration = await read();
+    const unfinished =
+      currentId === input.requestId ||
+      registration.status === "queued" ||
+      registration.status === "processing";
+    if (!unfinished) return registration;
+    await done;
+    return read();
   }
 
   /**
-   * Resumes what a stopped server left behind. A send that was interrupted stays unsent until the
-   * same request ID asks again.
+   * Resumes what a stopped server left behind. An interrupted send may have reached Money Forward,
+   * so it is not retried until the same request ID asks again.
    */
   async function resume(): Promise<void> {
     await withDb(async (db) => {
