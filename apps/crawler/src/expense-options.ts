@@ -30,13 +30,13 @@ export interface ExpenseOptions {
 
 export type SavedExpenseOptions = ExpenseOptions & { fetchedAt: string };
 
-function getExpenseOptionsPath(): string {
+export function getExpenseOptionsPath(): string {
   const statePath = process.env.CRAWLER_STATE_PATH ?? getCrawlerRunStatePath();
   return path.join(path.dirname(statePath), "expense-options.json");
 }
 
 // A missing or broken file only means the options have to be read again.
-async function readSavedOptions(filePath: string): Promise<SavedExpenseOptions | null> {
+export async function readSavedOptions(filePath: string): Promise<SavedExpenseOptions | null> {
   try {
     const saved = JSON.parse(await readFile(filePath, "utf8")) as SavedExpenseOptions;
     const valid =
@@ -94,15 +94,17 @@ async function within<T>(ms: number, message: string, promise: Promise<T>): Prom
   }
 }
 
-export async function readExpenseOptions(
+/** Runs `run` in a separate tab and then restores the selected group, also when `run` fails. */
+export async function withRestoredGroup<T>(
   page: Page,
+  run: (workPage: Page) => Promise<T>,
   { deadline = new Promise<never>(() => {}), restoreMs = RESTORE_MS } = {},
-): Promise<ExpenseOptions> {
+): Promise<T> {
   const groupScope = await Promise.race([createGroupScope(page), deadline]);
   if (!groupScope.originalGroup) {
     throw new Error("Could not read the original Money Forward group selection.");
   }
-  // A separate tab, so that closing it stops an abandoned read before the group is restored.
+  // A separate tab, so that closing it stops an abandoned run before the group is restored.
   const workPage = await Promise.race([page.context().newPage(), deadline]);
   const restore = async () => {
     await workPage.close();
@@ -113,9 +115,9 @@ export async function readExpenseOptions(
   const restoreInTime = () =>
     within(restoreMs, "Restoring the group selection timed out.", restore());
 
-  let options: ExpenseOptions;
+  let result: T;
   try {
-    options = await Promise.race([readForms(workPage), deadline]);
+    result = await Promise.race([run(workPage), deadline]);
   } catch (err) {
     await restoreInTime().catch((restoreError: unknown) => {
       error("Failed to restore the group selection:", restoreError);
@@ -124,17 +126,26 @@ export async function readExpenseOptions(
     throw err;
   }
   await restoreInTime();
-  return options;
+  return result;
 }
 
-export async function loadExpenseOptions(
-  deadlineMs = DEADLINE_MS,
-  restoreMs = RESTORE_MS,
+export function readExpenseOptions(
+  page: Page,
+  limits?: { deadline?: Promise<never>; restoreMs?: number },
 ): Promise<ExpenseOptions> {
+  return withRestoredGroup(page, readForms, limits);
+}
+
+/** Logs in on a new browser and closes it when `run` ends. `deadline` rejects after `deadlineMs`. */
+export async function withLoggedInPage<T>(
+  deadlineMs: number,
+  timeoutMessage: string,
+  run: (page: Page, deadline: Promise<never>) => Promise<T>,
+): Promise<T> {
   const browser = await chromium.launch({ headless: true, timeout: 30000 });
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Reading expense options timed out.")), deadlineMs);
+    timer = setTimeout(() => reject(new Error(timeoutMessage)), deadlineMs);
   });
   const logIn = async () => {
     const context = await createBrowserContext(browser, { useAuthState: true });
@@ -144,11 +155,20 @@ export async function loadExpenseOptions(
   };
   try {
     const page = await Promise.race([logIn(), deadline]);
-    return await readExpenseOptions(page, { deadline, restoreMs });
+    return await run(page, deadline);
   } finally {
     clearTimeout(timer);
     await browser.close();
   }
+}
+
+export function loadExpenseOptions(
+  deadlineMs = DEADLINE_MS,
+  restoreMs = RESTORE_MS,
+): Promise<ExpenseOptions> {
+  return withLoggedInPage(deadlineMs, "Reading expense options timed out.", (page, deadline) =>
+    readExpenseOptions(page, { deadline, restoreMs }),
+  );
 }
 
 export function createExpenseOptionsService({
