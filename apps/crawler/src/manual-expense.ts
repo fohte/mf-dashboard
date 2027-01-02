@@ -230,7 +230,8 @@ export function createManualExpenseService({
         if (existing && !hasSameContent(existing, input)) return false;
         // The running attempt saves its result before it ends, and would overwrite a new request.
         if (currentId === input.requestId) return true;
-        if (existing && existing.status !== "not_registered" && existing.status !== "unknown") {
+        // "processing" or "sending" without a running attempt means its result was not saved.
+        if (existing?.status === "queued" || existing?.status === "registered") {
           return true;
         }
 
@@ -326,17 +327,17 @@ export function createManualExpenseService({
     if (working) return;
     working = true;
     void (async () => {
-      try {
-        while (requested) {
-          requested = false;
+      // A request that arrives while a failing run ends is processed by the next iteration.
+      while (requested) {
+        requested = false;
+        try {
           await drain();
+        } catch (err) {
+          report("Failed to process queued expenses:", err);
+          setTimeout(kick, WORKER_RETRY_MS).unref();
         }
-      } catch (err) {
-        report("Failed to process queued expenses:", err);
-        setTimeout(kick, WORKER_RETRY_MS).unref();
-      } finally {
-        working = false;
       }
+      working = false;
     })();
   }
 
