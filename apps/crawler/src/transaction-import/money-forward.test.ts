@@ -430,4 +430,31 @@ describe("submitImportedPayment", () => {
       ),
     ).rejects.toThrow("Money Forward payment form is unavailable.");
   });
+
+  test.each([
+    {
+      name: "a communication error",
+      evaluate: async () => {
+        throw new Error("network error");
+      },
+      message: "Could not submit a source payment to Money Forward.",
+    },
+    {
+      name: "a missing CSRF token",
+      evaluate: async () => ({ kind: "missing_csrf" }),
+      message: "Money Forward CSRF token is unavailable.",
+    },
+  ])("reports $name with the import wording", async ({ evaluate, message }) => {
+    const page = {
+      evaluate: vi.fn<() => Promise<unknown>>(evaluate),
+    } as unknown as Page;
+
+    await expect(
+      submitImportedPayment(
+        page,
+        { date: "2025-02-12", description: "Service A", amount: 120 },
+        "account-a",
+      ),
+    ).rejects.toThrow(message);
+  });
 });

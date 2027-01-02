@@ -109,7 +109,11 @@ export async function reloadAccountingMonth(
   return readPeriodItems(page, period);
 }
 
-/** Returns null when a date has no accounting month reachable back to `oldestDate`. */
+/**
+ * Walks back from the current month and leaves the page on the last month visited.
+ * Returns only the months containing `entries`, newest first, or null when a date has no
+ * accounting month reachable back to `oldestDate`.
+ */
 export async function locateAccountingPeriods<T extends Pick<Expense, "date">>(
   page: Page,
   entries: readonly T[],
@@ -198,7 +202,10 @@ export async function submitExpense(page: Page, expense: Expense, subAccountIdHa
   return { kind: "accepted" } as const;
 }
 
-/** Rows that appeared since `previousIds`. Content is ignored: Money Forward may rewrite it. */
+/**
+ * Non-transfer expense rows not in `previousIds` with the same date and amount.
+ * Content is ignored: Money Forward may rewrite it.
+ */
 export function findNewExpenseRows(
   previousIds: ReadonlySet<string>,
   items: readonly CashFlowItem[],
