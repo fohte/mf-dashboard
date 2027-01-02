@@ -125,7 +125,9 @@ export async function CFContent({ groupId, tab, year }: CFContentProps) {
 }
 
 export default async function PLPage({ searchParams }: PageProps<"/cf">) {
-  const query = isStaticExport() ? {} : await searchParams;
+  const query: Awaited<PageProps<"/cf">["searchParams"]> = isStaticExport()
+    ? {}
+    : await searchParams;
 
-  return <CFContent {...query} />;
+  return <CFContent tab={query.tab} year={query.year} />;
 }
