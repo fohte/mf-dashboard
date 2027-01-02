@@ -8,7 +8,7 @@ export interface AccountOption {
   label: string;
 }
 
-async function readSpendingSourceOptions(page: Page): Promise<AccountOption[]> {
+export async function readSpendingSourceOptions(page: Page): Promise<AccountOption[]> {
   let accountOptions: AccountOption[] | null;
   try {
     accountOptions = await page.evaluate(() => {

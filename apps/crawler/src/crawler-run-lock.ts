@@ -12,11 +12,14 @@ import {
   type CrawlerRunStateSnapshot,
   type CrawlerRunTimelineItem,
 } from "./crawler-run-state.js";
+import { info } from "./logger.js";
 
 const DEFAULT_LOCK_PATH = path.resolve(import.meta.dirname, "../../../data/crawler-run.lock");
 const DEFAULT_MAX_WAIT_MINUTES = 20;
 const LOCK_STALE_BUFFER_MINUTES = 100;
 const LOCK_MUTATION_INTENT_STALE_MS = 60_000;
+const EXPENSE_WAIT_RETRY_MS = 1000;
+export const EXPENSE_LOCK_SOURCE = "expense";
 
 export interface CrawlerRunState {
   runId?: string;
@@ -53,6 +56,8 @@ interface CrawlerRunLockOptions {
   afterStaleLockQuarantine?: () => Promise<void>;
   beforeStaleLockCleanup?: () => Promise<void>;
   beforeStaleLockRemoval?: () => Promise<void>;
+  /** How long runWithCrawlerRunLock waits for an expense operation to release the lock. */
+  expenseWaitMs?: number;
   lockPath?: string;
   getPidStartedAt?: (pid: number) => string | null;
   pidExists?: (pid: number) => boolean;
@@ -281,10 +286,10 @@ function isStaleLock(
     return true;
   }
 
-  // Manual runs execute asynchronously inside the long-lived trigger server, so
-  // the server PID cannot prove that the individual crawler run is still alive.
+  // Manual runs and expense operations execute inside the long-lived trigger
+  // server, so the server PID cannot prove that an individual one is still alive.
   if (
-    record.source === "manual" &&
+    (record.source === "manual" || record.source === EXPENSE_LOCK_SOURCE) &&
     isExpired(record.leaseUpdatedAt ?? record.startedAt, options.staleMs)
   ) {
     return true;
@@ -618,7 +623,9 @@ export async function acquireCrawlerRunLock(
   while (!mutationGuard) {
     const snapshot = await readLockSnapshot(resolved.lockPath);
     if (snapshot && !isStaleSnapshot(snapshot, resolved)) {
-      throw new CrawlerAlreadyRunningError(toUnknownRunningState());
+      throw new CrawlerAlreadyRunningError(
+        snapshot.record ? toRunState(snapshot.record) : toUnknownRunningState(),
+      );
     }
 
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -697,12 +704,32 @@ export async function acquireCrawlerRunLock(
   };
 }
 
+async function acquireAfterExpense(
+  source: string,
+  options: CrawlerRunLockOptions,
+): Promise<CrawlerRunLock> {
+  const deadline = Date.now() + (options.expenseWaitMs ?? 0);
+  let waiting = false;
+  while (true) {
+    try {
+      return await acquireCrawlerRunLock(source, options);
+    } catch (err) {
+      const heldByExpense =
+        err instanceof CrawlerAlreadyRunningError && err.state.source === EXPENSE_LOCK_SOURCE;
+      if (!heldByExpense || Date.now() >= deadline) throw err;
+      if (!waiting) info("Waiting for an expense operation to release the crawler lock");
+      waiting = true;
+      await new Promise<void>((resolve) => setTimeout(resolve, EXPENSE_WAIT_RETRY_MS));
+    }
+  }
+}
+
 export async function runWithCrawlerRunLock<T>(
   source: string,
   task: (progress: CrawlerProgressReporter) => Promise<T>,
   options: CrawlerRunLockOptions = {},
 ): Promise<T> {
-  const lock = await acquireCrawlerRunLock(source, options);
+  const lock = await acquireAfterExpense(source, options);
   let progress: CrawlerProgressReporter;
   try {
     progress = await createCrawlerProgressReporter(getOptions(options).statePath, lock.record, {

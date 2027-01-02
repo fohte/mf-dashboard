@@ -961,3 +961,38 @@ describe("crawler run lock", () => {
     );
   });
 });
+
+describe("expense lock", () => {
+  test("is recovered once its lease expires even though the server process is alive", async () => {
+    await acquireCrawlerRunLock("expense", { lockPath });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const lock = await acquireCrawlerRunLock("cli", { lockPath, staleMs: 1 });
+    expect(lock.record.source).toBe("cli");
+    await lock.release();
+  });
+
+  test("makes a scheduled run wait instead of being skipped", async () => {
+    const expense = await acquireCrawlerRunLock("expense", { lockPath });
+    const task = vi.fn<() => Promise<void>>(async () => undefined);
+    const run = runWithCrawlerRunLock("cli", task, { lockPath, expenseWaitMs: 10_000 });
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(task).not.toHaveBeenCalled();
+    await expense.release();
+    await run;
+    expect(task).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ["the expense operation outlasts the wait", "expense", 1],
+    ["another crawler holds the lock", "manual", 10_000],
+  ])("skips the scheduled run when %s", async (_name, source, expenseWaitMs) => {
+    const holder = await acquireCrawlerRunLock(source, { lockPath });
+
+    await expect(
+      runWithCrawlerRunLock("cli", async () => undefined, { lockPath, expenseWaitMs }),
+    ).rejects.toBeInstanceOf(CrawlerAlreadyRunningError);
+    await holder.release();
+  });
+});

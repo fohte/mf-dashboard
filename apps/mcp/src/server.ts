@@ -4,6 +4,8 @@ import type { Db } from "@mf-dashboard/db";
 import { getCurrentGroup } from "@mf-dashboard/db/queries/groups";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ZodObject, ZodRawShape } from "zod";
+import { getExpenseApiConfig } from "./config.js";
+import { registerExpenseTools } from "./expense-tools.js";
 import { captureExceptionOnce } from "./observability.js";
 
 type AnalyticsTool = {
@@ -86,6 +88,9 @@ export function createMcpServer(db: Db, initialGroupId: string) {
       },
     );
   }
+
+  const expenseApi = getExpenseApiConfig();
+  if (expenseApi) registerExpenseTools(server, expenseApi);
 
   return server;
 }

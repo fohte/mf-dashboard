@@ -13,6 +13,7 @@ import {
   type CrawlerRunState,
 } from "./crawler-run-lock.js";
 import { getCrawlerRunStatePath } from "./crawler-run-state.js";
+import { createExpenseOptionsService } from "./expense-options.js";
 import { error, info } from "./logger.js";
 import { captureExceptionOnce, initializeObservability } from "./observability.js";
 
@@ -22,6 +23,7 @@ const DEFAULT_HOST = "127.0.0.1";
 initializeObservability();
 
 interface CrawlerTriggerServerOptions {
+  getExpenseOptions?: ReturnType<typeof createExpenseOptionsService>;
   getState?: () => Promise<CrawlerRunState>;
   startRun?: () => Promise<CrawlerRunState>;
   watchState?: (onChange: () => void, onError: (err: Error) => void) => Promise<() => void>;
@@ -48,8 +50,7 @@ function methodNotAllowed(response: ServerResponse): void {
   response.end();
 }
 
-function hasValidRefreshToken(request: IncomingMessage): boolean {
-  const expectedToken = process.env.REFRESH_TOKEN;
+function hasValidBearerToken(request: IncomingMessage, expectedToken: string | undefined): boolean {
   const authorization = request.headers.authorization;
   if (!expectedToken || !authorization?.startsWith("Bearer ")) return false;
 
@@ -238,6 +239,7 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
   const getState = options.getState ?? getCrawlerRunState;
   const startRun = options.startRun ?? startCrawlerRun;
   const watchState = options.watchState ?? watchCrawlerState;
+  const getExpenseOptions = options.getExpenseOptions ?? createExpenseOptionsService();
 
   return createServer(async (request: IncomingMessage, response: ServerResponse) => {
     try {
@@ -248,7 +250,7 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
           methodNotAllowed(response);
           return;
         }
-        if (!hasValidRefreshToken(request)) {
+        if (!hasValidBearerToken(request, process.env.REFRESH_TOKEN)) {
           json(response, 401, { error: "unauthorized" });
           return;
         }
@@ -262,7 +264,7 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
           methodNotAllowed(response);
           return;
         }
-        if (!hasValidRefreshToken(request)) {
+        if (!hasValidBearerToken(request, process.env.REFRESH_TOKEN)) {
           json(response, 401, { error: "unauthorized" });
           return;
         }
@@ -276,7 +278,7 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
           methodNotAllowed(response);
           return;
         }
-        if (!hasValidRefreshToken(request)) {
+        if (!hasValidBearerToken(request, process.env.REFRESH_TOKEN)) {
           json(response, 401, { error: "unauthorized" });
           return;
         }
@@ -286,6 +288,31 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
         } catch (err) {
           if (err instanceof CrawlerAlreadyRunningError) {
             json(response, 409, err.state);
+            return;
+          }
+
+          throw err;
+        }
+        return;
+      }
+
+      if (url.pathname === "/expense-options") {
+        if (request.method !== "GET") {
+          methodNotAllowed(response);
+          return;
+        }
+        if (!hasValidBearerToken(request, process.env.EXPENSE_API_TOKEN)) {
+          json(response, 401, { error: "unauthorized" });
+          return;
+        }
+
+        try {
+          const result = await getExpenseOptions();
+          if (result === "processing") json(response, 202, { status: "processing" });
+          else json(response, 200, result);
+        } catch (err) {
+          if (err instanceof CrawlerAlreadyRunningError) {
+            json(response, 409, { status: "crawler_running" });
             return;
           }
 

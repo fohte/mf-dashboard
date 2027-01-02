@@ -112,21 +112,22 @@ DASHBOARD_URL=https://dashboard.example.com
 
 `CLOUDFLARE_ACCESS_AUD`はまだ空のままでよい。Access Applicationの作成後に確定するため、Terraform適用後の手順3.3で設定する。
 
-| `.env`のキー                                 | 必須 | 設定タイミング                 | 内容                                                                             |
-| -------------------------------------------- | ---- | ------------------------------ | -------------------------------------------------------------------------------- |
-| `REFRESH_TOKEN`                              | 必須 | Terraform適用前                | crawlerとwebが共有する内部API用Bearerトークン                                    |
-| `CLOUDFLARE_ACCESS_TEAM_DOMAIN`              | 必須 | Terraform適用前                | Access JWTの発行者となる`<team-name>.cloudflareaccess.com`                       |
-| `CLOUDFLARE_ACCESS_AUD`                      | 必須 | Terraform適用後                | Terraformが作成したAccess ApplicationのAUD                                       |
-| `DASHBOARD_URL`                              | 必須 | Terraform適用前                | Open Graph / Twitter metadataと通知に使う公開ダッシュボードURL                   |
-| `OP_SERVICE_ACCOUNT_TOKEN`                   | 必須 | Terraform適用前                | 1Password Service Accountのトークン                                              |
-| `OP_VAULT` / `OP_ITEM` / `OP_TOTP_FIELD`     | 必須 | Terraform適用前                | Money Forward MEの保管先。日本語を含む場合はUUIDを指定                           |
-| `AI_PROVIDER` / `AI_MODEL` / `AI_API_KEY`    | 任意 | 機能を有効にするとき           | 財務インサイト、家計AIチャット、LLMカテゴリ推論。利用する機能では3項目すべて必須 |
-| `SLACK_BOT_TOKEN` / `SLACK_CHANNEL_ID`       | 任意 | 通知を有効にするとき           | Slack通知                                                                        |
-| `DISCORD_WEBHOOK_URL` / `DISCORD_AVATAR_URL` | 任意 | 通知を有効にするとき           | Discord通知                                                                      |
-| `TRANSACTION_IMPORT_URL`                     | 任意 | 取引の取り込みを有効にするとき | 取り込み元の取引一覧を返す HTTP API の URL                                       |
-| `HOST_UID` / `HOST_GID`                      | 任意 | Compose起動前                  | Linuxで`./data`とTunnel tokenを所有するユーザーのUIDとGID。既定値は`1000:1000`   |
-| `AUTH_STATE_PATH`                            | 任意 | ローカル実行時                 | ローカル実行時のブラウザーセッション保存先。Docker Composeでは設定しない         |
-| `DEFAULT_GROUP_NAME`                         | 任意 | crawler 実行前                 | Money Forward のグループ名。グループ名を完全一致で指定する                       |
+| `.env`のキー                                 | 必須 | 設定タイミング                  | 内容                                                                             |
+| -------------------------------------------- | ---- | ------------------------------- | -------------------------------------------------------------------------------- |
+| `REFRESH_TOKEN`                              | 必須 | Terraform適用前                 | crawlerとwebが共有する内部API用Bearerトークン                                    |
+| `EXPENSE_API_TOKEN`                          | 任意 | MCPの支出ツールを有効にするとき | crawlerとMCPサーバーが共有するBearerトークン。`REFRESH_TOKEN`とは別の値にする    |
+| `CLOUDFLARE_ACCESS_TEAM_DOMAIN`              | 必須 | Terraform適用前                 | Access JWTの発行者となる`<team-name>.cloudflareaccess.com`                       |
+| `CLOUDFLARE_ACCESS_AUD`                      | 必須 | Terraform適用後                 | Terraformが作成したAccess ApplicationのAUD                                       |
+| `DASHBOARD_URL`                              | 必須 | Terraform適用前                 | Open Graph / Twitter metadataと通知に使う公開ダッシュボードURL                   |
+| `OP_SERVICE_ACCOUNT_TOKEN`                   | 必須 | Terraform適用前                 | 1Password Service Accountのトークン                                              |
+| `OP_VAULT` / `OP_ITEM` / `OP_TOTP_FIELD`     | 必須 | Terraform適用前                 | Money Forward MEの保管先。日本語を含む場合はUUIDを指定                           |
+| `AI_PROVIDER` / `AI_MODEL` / `AI_API_KEY`    | 任意 | 機能を有効にするとき            | 財務インサイト、家計AIチャット、LLMカテゴリ推論。利用する機能では3項目すべて必須 |
+| `SLACK_BOT_TOKEN` / `SLACK_CHANNEL_ID`       | 任意 | 通知を有効にするとき            | Slack通知                                                                        |
+| `DISCORD_WEBHOOK_URL` / `DISCORD_AVATAR_URL` | 任意 | 通知を有効にするとき            | Discord通知                                                                      |
+| `TRANSACTION_IMPORT_URL`                     | 任意 | 取引の取り込みを有効にするとき  | 取り込み元の取引一覧を返す HTTP API の URL                                       |
+| `HOST_UID` / `HOST_GID`                      | 任意 | Compose起動前                   | Linuxで`./data`とTunnel tokenを所有するユーザーのUIDとGID。既定値は`1000:1000`   |
+| `AUTH_STATE_PATH`                            | 任意 | ローカル実行時                  | ローカル実行時のブラウザーセッション保存先。Docker Composeでは設定しない         |
+| `DEFAULT_GROUP_NAME`                         | 任意 | crawler 実行前                  | Money Forward のグループ名。グループ名を完全一致で指定する                       |
 
 指定したグループはダッシュボードの既定グループと成功通知の対象になります。設定を省略すると crawl 開始時に Money Forward で選択中のグループを使います。グループ一覧を取得できない場合、または指定したグループ名が一覧にない場合は crawl が失敗します。
 

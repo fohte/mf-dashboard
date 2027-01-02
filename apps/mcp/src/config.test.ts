@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { assertDatabasePathConfigured, getHttpPort } from "./config.js";
+import { describe, expect, it, vi } from "vitest";
+import { assertDatabasePathConfigured, getExpenseApiConfig, getHttpPort } from "./config.js";
 
 const existingFile = fileURLToPath(import.meta.url);
 
@@ -25,6 +25,19 @@ describe("assertDatabasePathConfigured", () => {
 
   it("既存の絶対ファイルパスを受け入れる", () => {
     expect(() => assertDatabasePathConfigured({ DB_PATH: existingFile })).not.toThrow();
+  });
+});
+
+describe("getExpenseApiConfig", () => {
+  it.each([
+    [{ CRAWLER_URL: "http://crawler:8766" }, 1],
+    [{ EXPENSE_API_TOKEN: "expense-token" }, 1],
+    [{}, 0],
+  ])("両方そろわなければ無効にし、片方だけなら警告する (%o)", (environment, warnings) => {
+    const warn = vi.fn<(message: string) => void>();
+
+    expect(getExpenseApiConfig(environment, warn)).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(warnings);
   });
 });
 

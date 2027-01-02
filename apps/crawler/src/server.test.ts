@@ -255,3 +255,56 @@ describe("crawler trigger server", () => {
     expect(startRun).not.toHaveBeenCalled();
   });
 });
+
+describe("GET /expense-options", () => {
+  const originalExpenseToken = process.env.EXPENSE_API_TOKEN;
+  const options = { sources: ["なし"], categories: [], fetchedAt: "2026-01-01T00:00:00.000Z" };
+
+  beforeEach(() => {
+    process.env.EXPENSE_API_TOKEN = "expense-token";
+  });
+
+  afterEach(() => {
+    if (originalExpenseToken === undefined) delete process.env.EXPENSE_API_TOKEN;
+    else process.env.EXPENSE_API_TOKEN = originalExpenseToken;
+  });
+
+  async function request(
+    getExpenseOptions: () => Promise<typeof options | "processing">,
+    token = "expense-token",
+  ) {
+    const baseUrl = await listen(createCrawlerTriggerServer({ getExpenseOptions }));
+    const response = await fetch(`${baseUrl}/expense-options`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return { status: response.status, body: await response.json() };
+  }
+
+  test.each([
+    ["options", async () => options, 200, options],
+    ["processing", async () => "processing" as const, 202, { status: "processing" }],
+    [
+      "crawler running",
+      async () => {
+        throw new CrawlerAlreadyRunningError(runningState);
+      },
+      409,
+      { status: "crawler_running" },
+    ],
+  ])("responds with %s", async (_name, getExpenseOptions, status, body) => {
+    await expect(request(getExpenseOptions)).resolves.toEqual({ status, body });
+  });
+
+  test.each([
+    ["the refresh token", "expense-token", "refresh-token"],
+    ["any token while unset", undefined, "expense-token"],
+    ["an empty token while empty", "", ""],
+  ])("rejects %s", async (_name, expected, supplied) => {
+    if (expected === undefined) delete process.env.EXPENSE_API_TOKEN;
+    else process.env.EXPENSE_API_TOKEN = expected;
+    const getExpenseOptions = vi.fn<() => Promise<typeof options>>(async () => options);
+
+    await expect(request(getExpenseOptions, supplied)).resolves.toMatchObject({ status: 401 });
+    expect(getExpenseOptions).not.toHaveBeenCalled();
+  });
+});
