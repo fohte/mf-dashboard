@@ -40,7 +40,7 @@ export async function getGroupCashFlowPeriodRanges(
     .all();
 }
 
-/** 重なる期間と隣り合う期間を 1 つにまとめる。間が空いた日はまとめない。 */
+/** 除外条件は明細の行ごとに期間の数だけ評価されるため、連続する期間はまとめる。 */
 function mergePeriods(periods: GroupCashFlowPeriodRange[]) {
   const merged: Array<{ periodStart: string; periodEnd: string }> = [];
   for (const { periodStart, periodEnd } of [...periods].sort((a, b) =>
