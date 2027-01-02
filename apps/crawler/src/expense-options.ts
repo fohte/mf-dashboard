@@ -13,9 +13,11 @@ import { getCrawlerRunStatePath } from "./crawler-run-state.js";
 import { error } from "./logger.js";
 import { captureExceptionOnce } from "./observability.js";
 import { scrapeCategoryCandidates } from "./scrapers/category-candidates.js";
+import { createGroupScope, NO_GROUP_ID, switchGroup } from "./scrapers/group.js";
 import { readSpendingSourceOptions } from "./transaction-import/money-forward.js";
 
 const DEADLINE_MS = 5 * 60 * 1000;
+// Below the MCP server's request timeout, so that it receives "processing" instead of aborting.
 const RESPONSE_WAIT_MS = 45 * 1000;
 const FRESH_MS = 10 * 60 * 1000;
 
@@ -60,6 +62,13 @@ export function toSourceName(label: string): string {
 }
 
 export async function readExpenseOptions(page: Page): Promise<ExpenseOptions> {
+  // The selected group can limit the accounts that the form offers.
+  await using groupScope = await createGroupScope(page);
+  if (!groupScope.originalGroup) {
+    throw new Error("Could not read the original Money Forward group selection.");
+  }
+  await switchGroup(page, NO_GROUP_ID);
+
   await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
   await page
     .locator("#user_asset_act_sub_account_id_hash")

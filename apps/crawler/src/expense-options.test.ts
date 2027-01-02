@@ -7,13 +7,36 @@ import { acquireCrawlerRunLock, CrawlerAlreadyRunningError } from "./crawler-run
 import {
   createExpenseOptionsService,
   loadExpenseOptions,
+  readExpenseOptions,
   toSourceName,
   type ExpenseOptions,
 } from "./expense-options.js";
 
 const launch = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
+const switchGroup = vi.hoisted(() => vi.fn<(page: unknown, groupId: string) => Promise<void>>());
+const restoreGroup = vi.hoisted(() => vi.fn<() => Promise<void>>());
 
 vi.mock("playwright", () => ({ chromium: { launch } }));
+vi.mock("./scrapers/group.js", () => ({
+  NO_GROUP_ID: "0",
+  switchGroup,
+  createGroupScope: async () => ({
+    originalGroup: { id: "group-a" },
+    [Symbol.asyncDispose]: restoreGroup,
+  }),
+}));
+vi.mock("./transaction-import/money-forward.js", () => ({
+  readSpendingSourceOptions: async () => [
+    { value: "source-a", label: "Example Pay (1,200円)" },
+    { value: "0", label: "なし" },
+  ],
+}));
+vi.mock("./scrapers/category-candidates.js", () => ({
+  scrapeCategoryCandidates: async () => [
+    { largeCategoryName: "Category A", middleCategoryName: "Subcategory A", isIncome: false },
+    { largeCategoryName: "Income", middleCategoryName: "Subcategory B", isIncome: true },
+  ],
+}));
 vi.mock("./auth/login.js", () => ({ loginWithAuthState: vi.fn<() => Promise<void>>() }));
 vi.mock("./browser/context.js", () => ({
   createBrowserContext: async () => ({ newPage: async () => ({}) }),
@@ -68,7 +91,32 @@ describe("toSourceName", () => {
   });
 });
 
+describe("readExpenseOptions", () => {
+  test("reads every source and the expense categories outside any group", async () => {
+    const page = {
+      goto: async () => {},
+      locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
+    };
+
+    await expect(readExpenseOptions(page as never)).resolves.toEqual(options);
+    expect(switchGroup).toHaveBeenCalledWith(page, "0");
+    expect(restoreGroup).toHaveBeenCalled();
+  });
+});
+
 describe("expense options service", () => {
+  test("does not return an expired result when the read fails", async () => {
+    await createService().get();
+    setElapsed(TEN_MINUTES + 1);
+    const { get } = createService(
+      vi.fn<() => Promise<ExpenseOptions>>(async () => {
+        throw new Error("read failed");
+      }),
+    );
+
+    await expect(get()).rejects.toThrow("read failed");
+  });
+
   test("joins concurrent requests and saves the result with its time", async () => {
     const { get, load } = createService();
 
