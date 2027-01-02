@@ -42,7 +42,6 @@ export async function CFMonthContent({ month, groupId }: { month: string; groupI
   const [{ coverage }] = await getMonthCoverages([month], groupId);
   const basePath = groupId ? `/${groupId}/cf` : "/cf";
   const layoutProps = {
-    // The static export placeholder month cannot be formatted as a date.
     title: formatCashFlowPageTitle(month),
     href: mfUrls.cashFlow,
     options: <MonthSelector currentMonth={month} basePath={basePath} groupId={groupId} />,

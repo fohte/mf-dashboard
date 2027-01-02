@@ -47,7 +47,8 @@ export function MonthlyIncomeExpenseChartClient({ data, groupId }: MonthlyIncome
     months.push(month);
   }
 
-  // Months missing from data are unfetched: null leaves a gap in both the bars and the line.
+  // A month missing from data has no known totals (unfetched, or before the first transaction),
+  // so leave a gap instead of zero.
   const chartData = months.map((month) => {
     const d = dataMap.get(month);
     return {
