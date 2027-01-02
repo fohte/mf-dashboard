@@ -232,6 +232,37 @@ export const importedPayments = sqliteTable("imported_payments", {
   updatedAt: text("updated_at").notNull(),
 });
 
+export const manualExpenses = sqliteTable("manual_expenses", {
+  requestId: text("request_id").primaryKey(),
+  // The date as received; null when the request omitted it.
+  inputDate: text("input_date"),
+  date: text("date").notNull(),
+  amount: integer("amount").notNull(),
+  description: text("description").notNull(),
+  source: text("source").notNull(),
+  category: text("category"),
+  subCategory: text("sub_category"),
+  allowDuplicate: integer("allow_duplicate", { mode: "boolean" }).notNull(),
+  status: text("status", {
+    enum: ["queued", "processing", "sending", "not_registered", "registered", "unknown"],
+  }).notNull(),
+  reason: text("reason"),
+  candidates: text("candidates", { mode: "json" }).$type<{
+    sources?: string[];
+    categories?: { category: string; subCategory: string }[];
+  }>(),
+  // Same date and amount rows seen before sending. Non-null means the expense may have been sent.
+  previousMfIds: text("previous_mf_ids", { mode: "json" }).$type<string[]>(),
+  mfId: text("mf_id").unique(),
+  categoryStatus: text("category_status", {
+    enum: ["pending", "applied", "skipped", "failed"],
+  }).notNull(),
+  syncStatus: text("sync_status", { enum: ["pending", "synced", "failed"] }).notNull(),
+  queuedAt: text("queued_at").notNull(),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});
+
 export const groupCashFlowPeriods = sqliteTable(
   "group_cash_flow_periods",
   {
