@@ -7,7 +7,12 @@ import {
   getGroupCashFlowViewTransactions,
   type GroupCashFlowPeriodRange,
 } from "../shared/group-cash-flow-view";
-import { resolveGroupId, getAccountIdsForGroup } from "../shared/group-filter";
+import {
+  buildGroupAccountCondition,
+  getCashFlowAccountIdsForGroup,
+  GROUP_NONE_ID,
+  resolveGroupId,
+} from "../shared/group-filter";
 import {
   createNormalTransactionMirrorKeys,
   createTransferMovementKey,
@@ -55,10 +60,10 @@ export function buildOutsideTransferCondition(accountIds: number[]) {
  * - グループ内アカウントのトランザクション (通常の収入/支出 + グループ外への振替)
  * - グループ外からグループ内への振替 (支出として扱う)
  */
-export function buildGroupTransactionCondition(accountIds: number[]) {
+export function buildGroupTransactionCondition(accountIds: number[], groupId?: string) {
   return or(
     and(
-      inArray(schema.transactions.accountId, accountIds),
+      buildGroupAccountCondition(accountIds, groupId),
       buildIncludedTransactionCondition(accountIds),
     ),
     buildOutsideTransferCondition(accountIds),
@@ -74,8 +79,6 @@ export function buildRegularIncomeSum() {
     else 0
   end)`.as("regular_income");
 }
-
-const GROUP_NONE_ID = "0";
 
 /**
  * 振替の収入/支出分類を判定
@@ -398,21 +401,17 @@ export async function getMonthlySummaries(
   if (!groupId) return [];
 
   // Get account IDs for group
-  const accountIds = await getAccountIdsForGroup(db, groupId);
+  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
   const periods = await getGroupCashFlowPeriodRanges(db, groupId);
-  if (accountIds.length === 0 && periods.length === 0) return [];
 
   // 最古の月を取得
-  const oldestResult =
-    accountIds.length === 0
-      ? undefined
-      : await db
-          .select({
-            month: sql<string>`MIN(substr(${schema.transactions.date}, 1, 7))`.as("month"),
-          })
-          .from(schema.transactions)
-          .where(inArray(schema.transactions.accountId, accountIds))
-          .get();
+  const oldestResult = await db
+    .select({
+      month: sql<string>`MIN(substr(${schema.transactions.date}, 1, 7))`.as("month"),
+    })
+    .from(schema.transactions)
+    .where(buildGroupAccountCondition(accountIds, groupId))
+    .get();
 
   const oldestMonths = [
     ...(oldestResult?.month ? [oldestResult.month] : []),
@@ -426,19 +425,16 @@ export async function getMonthlySummaries(
 
   // 通常の収入/支出を集計
   const uncoveredCondition = buildUncoveredGroupCashFlowDateCondition(periods);
-  const regularResults =
-    accountIds.length === 0
-      ? []
-      : await db
-          .select({
-            month: sql<string>`substr(${schema.transactions.date}, 1, 7)`.as("month"),
-            regularIncome: buildRegularIncomeSum(),
-            totalExpense: buildExpenseSum(accountIds),
-          })
-          .from(schema.transactions)
-          .where(and(uncoveredCondition, buildGroupTransactionCondition(accountIds)))
-          .groupBy(sql`substr(${schema.transactions.date}, 1, 7)`)
-          .all();
+  const regularResults = await db
+    .select({
+      month: sql<string>`substr(${schema.transactions.date}, 1, 7)`.as("month"),
+      regularIncome: buildRegularIncomeSum(),
+      totalExpense: buildExpenseSum(accountIds),
+    })
+    .from(schema.transactions)
+    .where(and(uncoveredCondition, buildGroupTransactionCondition(accountIds, groupId)))
+    .groupBy(sql`substr(${schema.transactions.date}, 1, 7)`)
+    .all();
 
   // DB結果をMapに変換
   const resultMap = new Map<string, { regularIncome: number; totalExpense: number }>();
@@ -491,8 +487,7 @@ export async function getAvailableMonths(groupIdParam?: string, db: Db = getDb()
   if (!groupId) return [];
 
   // Get account IDs for group
-  const accountIds = await getAccountIdsForGroup(db, groupId);
-  if (accountIds.length === 0) return [];
+  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
 
   // Get the oldest month from transactions
   const oldestResult = await db
@@ -500,7 +495,7 @@ export async function getAvailableMonths(groupIdParam?: string, db: Db = getDb()
       month: sql<string>`MIN(substr(${schema.transactions.date}, 1, 7))`.as("month"),
     })
     .from(schema.transactions)
-    .where(inArray(schema.transactions.accountId, accountIds))
+    .where(buildGroupAccountCondition(accountIds, groupId))
     .get();
 
   if (!oldestResult?.month) return [];
@@ -523,11 +518,12 @@ export async function getMonthlySummaryByMonth(
   if (!groupId) return undefined;
 
   // Get account IDs for group
-  const accountIds = await getAccountIdsForGroup(db, groupId);
+  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
   const periods = await getGroupCashFlowPeriodRanges(db, groupId);
   const monthStart = `${month}-01`;
   const monthEnd = `${month}-31`;
   if (
+    groupId !== GROUP_NONE_ID &&
     accountIds.length === 0 &&
     !periods.some((period) => period.periodStart <= monthEnd && period.periodEnd >= monthStart)
   ) {
@@ -535,23 +531,20 @@ export async function getMonthlySummaryByMonth(
   }
 
   // 通常の収入/支出を集計
-  const result =
-    accountIds.length === 0
-      ? { regularIncome: 0, totalExpense: 0 }
-      : await db
-          .select({
-            regularIncome: buildRegularIncomeSum(),
-            totalExpense: buildExpenseSum(accountIds),
-          })
-          .from(schema.transactions)
-          .where(
-            and(
-              like(schema.transactions.date, `${month}%`),
-              buildGroupTransactionCondition(accountIds),
-              buildUncoveredGroupCashFlowDateCondition(periods),
-            ),
-          )
-          .get();
+  const result = await db
+    .select({
+      regularIncome: buildRegularIncomeSum(),
+      totalExpense: buildExpenseSum(accountIds),
+    })
+    .from(schema.transactions)
+    .where(
+      and(
+        like(schema.transactions.date, `${month}%`),
+        buildGroupTransactionCondition(accountIds, groupId),
+        buildUncoveredGroupCashFlowDateCondition(periods),
+      ),
+    )
+    .get();
 
   if (!result) return undefined;
 
@@ -591,38 +584,34 @@ export async function getMonthlyCategoryTotals(
   if (!groupId) return [];
 
   // Get account IDs for group
-  const accountIds = await getAccountIdsForGroup(db, groupId);
+  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
   const periods = await getGroupCashFlowPeriodRanges(db, groupId);
-  if (accountIds.length === 0 && periods.length === 0) return [];
 
   // Uncovered dates preserve the existing category breakdown, including mirrored transfer rows.
   // Aggregate transactions from dates without a saved group view.
-  const results =
-    accountIds.length === 0
-      ? []
-      : await db
-          .select({
-            category: schema.transactions.category,
-            type: schema.transactions.type,
-            transferTargetAccountId: schema.transactions.transferTargetAccountId,
-            accountId: schema.transactions.accountId,
-            totalAmount: sql<number>`sum(${schema.transactions.amount})`.as("total_amount"),
-          })
-          .from(schema.transactions)
-          .where(
-            and(
-              like(schema.transactions.date, `${month}%`),
-              buildGroupTransactionCondition(accountIds),
-              buildUncoveredGroupCashFlowDateCondition(periods),
-            ),
-          )
-          .groupBy(
-            schema.transactions.category,
-            schema.transactions.type,
-            schema.transactions.transferTargetAccountId,
-            schema.transactions.accountId,
-          )
-          .all();
+  const results = await db
+    .select({
+      category: schema.transactions.category,
+      type: schema.transactions.type,
+      transferTargetAccountId: schema.transactions.transferTargetAccountId,
+      accountId: schema.transactions.accountId,
+      totalAmount: sql<number>`sum(${schema.transactions.amount})`.as("total_amount"),
+    })
+    .from(schema.transactions)
+    .where(
+      and(
+        like(schema.transactions.date, `${month}%`),
+        buildGroupTransactionCondition(accountIds, groupId),
+        buildUncoveredGroupCashFlowDateCondition(periods),
+      ),
+    )
+    .groupBy(
+      schema.transactions.category,
+      schema.transactions.type,
+      schema.transactions.transferTargetAccountId,
+      schema.transactions.accountId,
+    )
+    .all();
 
   type CategoryTotal = { category: string; type: "income" | "expense"; totalAmount: number };
   const categoryMap = new Map<string, CategoryTotal>();
@@ -722,51 +711,36 @@ export async function getYearToDateSummary(
   const yearPrefix = `${targetYear}-`;
 
   // Get account IDs for group
-  const accountIds = await getAccountIdsForGroup(db, groupId);
+  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
   const periods = await getGroupCashFlowPeriodRanges(db, groupId);
-  if (accountIds.length === 0 && periods.length === 0) {
-    return {
-      year: targetYear,
-      totalIncome: 0,
-      totalExpense: 0,
-      balance: 0,
-      monthCount: 0,
-    };
-  }
 
   // 通常の収入/支出を集計
-  const result =
-    accountIds.length === 0
-      ? { regularIncome: 0, totalExpense: 0, monthCount: 0 }
-      : await db
-          .select({
-            regularIncome: buildRegularIncomeSum(),
-            totalExpense: buildExpenseSum(accountIds),
-          })
-          .from(schema.transactions)
-          .where(
-            and(
-              like(schema.transactions.date, `${yearPrefix}%`),
-              buildGroupTransactionCondition(accountIds),
-              buildUncoveredGroupCashFlowDateCondition(periods),
-            ),
-          )
-          .get();
-  const uncoveredMonths =
-    accountIds.length === 0
-      ? []
-      : await db
-          .select({ month: sql<string>`substr(${schema.transactions.date}, 1, 7)`.as("month") })
-          .from(schema.transactions)
-          .where(
-            and(
-              like(schema.transactions.date, `${yearPrefix}%`),
-              buildGroupTransactionCondition(accountIds),
-              buildUncoveredGroupCashFlowDateCondition(periods),
-            ),
-          )
-          .groupBy(sql`substr(${schema.transactions.date}, 1, 7)`)
-          .all();
+  const result = await db
+    .select({
+      regularIncome: buildRegularIncomeSum(),
+      totalExpense: buildExpenseSum(accountIds),
+    })
+    .from(schema.transactions)
+    .where(
+      and(
+        like(schema.transactions.date, `${yearPrefix}%`),
+        buildGroupTransactionCondition(accountIds, groupId),
+        buildUncoveredGroupCashFlowDateCondition(periods),
+      ),
+    )
+    .get();
+  const uncoveredMonths = await db
+    .select({ month: sql<string>`substr(${schema.transactions.date}, 1, 7)`.as("month") })
+    .from(schema.transactions)
+    .where(
+      and(
+        like(schema.transactions.date, `${yearPrefix}%`),
+        buildGroupTransactionCondition(accountIds, groupId),
+        buildUncoveredGroupCashFlowDateCondition(periods),
+      ),
+    )
+    .groupBy(sql`substr(${schema.transactions.date}, 1, 7)`)
+    .all();
 
   // 重複除外した振替収入を取得（年全体）
   const transferIncomeMap = await getDeduplicatedTransferIncome(

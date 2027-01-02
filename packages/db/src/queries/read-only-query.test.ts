@@ -1574,4 +1574,73 @@ describe("normalizeReadOnlySql", () => {
 
     expect(normalizeReadOnlySql(sql)).toBe(sql);
   });
+
+  it("global groupはNULLと解約済み口座の明細を含め、口座間の振替を内部振替にする", async () => {
+    const now = new Date().toISOString();
+    // Neither account is linked to group "0", as with closed accounts.
+    const accounts = await db.query.accounts.findMany();
+    const source = accounts.find(({ mfId }) => mfId === "account-a")!;
+    const target = accounts.find(({ mfId }) => mfId === "account-b")!;
+    const base = { date: "2026-07-12", createdAt: now, updatedAt: now };
+    await db.insert(schema.transactions).values([
+      {
+        ...base,
+        mfId: "unregistered-expense",
+        accountId: null,
+        description: "Unregistered expense",
+        amount: 700,
+        type: "expense",
+      },
+      {
+        ...base,
+        mfId: "unregistered-transfer",
+        accountId: null,
+        description: "Unregistered transfer",
+        amount: 50,
+        type: "transfer",
+        isTransfer: true,
+        transferTargetAccountId: source.id,
+      },
+      {
+        ...base,
+        mfId: "closed-transfer",
+        accountId: source.id,
+        description: "Closed transfer",
+        amount: 9_000,
+        type: "transfer",
+        isTransfer: true,
+        transferTargetAccountId: target.id,
+      },
+    ]);
+
+    const rows = await executeReadOnlyQuery(
+      db,
+      "SELECT description, is_internal_transfer FROM transactions ORDER BY amount",
+      "0",
+      databasePath,
+    );
+    expect(rows.rows).toEqual([
+      { description: "Unregistered expense", is_internal_transfer: 0 },
+      { description: "店舗 A", is_internal_transfer: 0 },
+      { description: "店舗 B", is_internal_transfer: 0 },
+      { description: "Closed transfer", is_internal_transfer: 1 },
+    ]);
+    const summary = await getMonthlySummaryByMonth("2026-07", "0", db);
+    expect(summary).toMatchObject({ totalIncome: 0, totalExpense: 8_700 });
+    const listedAccounts = await executeReadOnlyQuery(
+      db,
+      "SELECT id FROM accounts",
+      "0",
+      databasePath,
+    );
+    expect(listedAccounts.rows).toEqual([]);
+
+    const otherGroup = await executeReadOnlyQuery(
+      db,
+      "SELECT description FROM transactions WHERE description = 'Unregistered expense'",
+      "group-a",
+      databasePath,
+    );
+    expect(otherGroup.rows).toEqual([]);
+  });
 });
