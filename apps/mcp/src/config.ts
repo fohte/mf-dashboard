@@ -28,3 +28,21 @@ export function getHttpPort(environment: NodeJS.ProcessEnv = process.env) {
 
   return port;
 }
+
+export function getExpenseApiConfig(
+  environment: NodeJS.ProcessEnv = process.env,
+  warn: (message: string) => void = () => {},
+) {
+  const crawlerUrl = environment.CRAWLER_URL?.trim();
+  const token = environment.EXPENSE_API_TOKEN;
+
+  if (crawlerUrl && token) {
+    return { crawlerUrl: crawlerUrl.replace(/\/+$/, ""), token };
+  }
+
+  if (crawlerUrl || token) {
+    warn("Expense tools are disabled: set both CRAWLER_URL and EXPENSE_API_TOKEN.");
+  }
+
+  return undefined;
+}

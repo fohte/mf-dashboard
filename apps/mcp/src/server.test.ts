@@ -225,3 +225,63 @@ describe("startMcpServer", () => {
     await expect(startMcpServer(db, serverTransport)).rejects.toBeInstanceOf(NoCurrentGroupError);
   });
 });
+
+describe("getExpenseOptions", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  function connectExpenseClient(env: Record<string, string> = {}) {
+    vi.stubEnv("CRAWLER_URL", "http://crawler:8766/");
+    vi.stubEnv("EXPENSE_API_TOKEN", "expense-token");
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    return connectClient(createMcpServer({} as Db, "group-a"));
+  }
+
+  it.each(["CRAWLER_URL", "EXPENSE_API_TOKEN"])("%s がなければ公開しない", async (name) => {
+    const client = await connectExpenseClient({ [name]: "" });
+
+    const { tools } = await client.listTools();
+
+    expect(tools.map((tool) => tool.name)).not.toContain("getExpenseOptions");
+    expect(tools.length).toBeGreaterThan(0);
+  });
+
+  it("読み取りツールとして公開し、crawler の一覧を返す", async () => {
+    const body = { sources: ["なし"], fetchedAt: "2026-01-01T00:00:00.000Z" };
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(body));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = await connectExpenseClient();
+
+    const { tools } = await client.listTools();
+    const result = await client.callTool({ name: "getExpenseOptions" });
+
+    expect(tools.find((tool) => tool.name === "getExpenseOptions")?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://crawler:8766/expense-options",
+      expect.objectContaining({ headers: { authorization: "Bearer expense-token" } }),
+    );
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify(body, null, 2) }]);
+  });
+
+  it.each([
+    [202, "取得中", false],
+    [409, "実行中", false],
+    [500, "失敗", true],
+  ])("HTTP %i は次の行動がわかる文を返す", async (status, text, isError) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => Response.json({}, { status })),
+    );
+    const client = await connectExpenseClient();
+
+    const result = await client.callTool({ name: "getExpenseOptions" });
+
+    expect(result.isError).toBe(isError);
+    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(text) }]);
+  });
+});

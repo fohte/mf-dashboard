@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { getDb } from "@mf-dashboard/db";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { assertDatabasePathConfigured, getHttpPort } from "./config.js";
+import { assertDatabasePathConfigured, getExpenseApiConfig, getHttpPort } from "./config.js";
 import { createHttpServer } from "./http.js";
 import { captureExceptionOnce, initializeObservability } from "./observability.js";
 import { NoCurrentGroupError, startMcpServer } from "./server.js";
@@ -11,6 +11,7 @@ const observability = initializeObservability();
 async function main() {
   assertDatabasePathConfigured();
   const port = getHttpPort();
+  getExpenseApiConfig(process.env, console.warn);
 
   if (port === undefined) {
     await startMcpServer(getDb(), new StdioServerTransport());

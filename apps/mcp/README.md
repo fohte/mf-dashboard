@@ -1,6 +1,6 @@
 # @mf-dashboard/mcp
 
-MCP (Model Context Protocol) サーバー。crawler がローカルの SQLite に保存した家計データを、Codex や Claude Desktop などの MCP クライアントから read-only で照会できる。
+MCP (Model Context Protocol) サーバー。crawler がローカルの SQLite に保存した家計データを、Codex や Claude Desktop などの MCP クライアントから read-only で照会できる。設定すると、支出の選択肢も crawler 経由で取得できる。
 
 ## セットアップ
 
@@ -65,14 +65,29 @@ codex mcp add moneyforward --url http://localhost:3000/mcp
 
 **認証機能はないため、そのまま外部に公開しないこと。** ネットワーク制限や認証付きのリバースプロキシを前段に置き、到達できる相手を限定する。ブラウザからのアクセスを防ぐため、`Origin` ヘッダーを持つ要求は拒否する。
 
+## 支出の選択肢の取得
+
+`CRAWLER_URL` と `EXPENSE_API_TOKEN` を両方設定すると、`getExpenseOptions` を公開する。片方だけの場合は起動時に警告を出し、公開しない。
+
+| 環境変数            | 設定先                 | 値                                                                          |
+| ------------------- | ---------------------- | --------------------------------------------------------------------------- |
+| `CRAWLER_URL`       | MCP サーバー           | crawler の常駐サーバー (`pnpm --filter @mf-dashboard/crawler serve`) の URL |
+| `EXPENSE_API_TOKEN` | MCP サーバーと crawler | 両者で同じ値。`REFRESH_TOKEN` とは別の値にする                              |
+
+`getExpenseOptions` は、Money Forward ME の登録フォームにある支出元と、支出の大・中カテゴリを名前で返す読み取りツール。DB のグループには依存せず、crawler が Money Forward ME にログインして取得する。
+
+- 取得した一覧は、取得時刻 `fetchedAt` とともに crawler の状態ファイルと同じディレクトリの `expense-options.json` に保存し、10 分間は保存した一覧を返す
+- crawler の実行中は、10 分を過ぎていても保存した一覧を返す。保存した一覧がなければ実行中と返す
+- 45 秒以内に取得が終わらない場合は処理中と返す
+
 ## 利用可能なツール
 
-`packages/analytics` の既存 tool 定義を MCP tool として公開する。
+`packages/analytics` の既存 tool 定義と、上記の `getExpenseOptions` を MCP tool として公開する。
 
 - Financial tools: 口座・残高、取引履歴、保有資産、月次収支、カテゴリ別集計、資産推移、財務メトリクス
 - Analysis tools: 月次収支、支出比較、ポートフォリオリスク、貯蓄推移、収入安定性の分析
 
-すべての tool は DB に保存された既定グループだけを照会する。既定グループは crawler 実行時に決まり、`DEFAULT_GROUP_NAME` 設定時は名前が完全一致するグループ、未設定時は crawler 開始時に Money Forward で選択中のグループになる。変更は次の crawler 実行後に反映され、MCP サーバーの再起動は不要。MCP サーバーはデータを書き込む tool を公開しない。
+`packages/analytics` の tool は、DB に保存された既定グループだけを照会する。既定グループは crawler 実行時に決まり、`DEFAULT_GROUP_NAME` 設定時は名前が完全一致するグループ、未設定時は crawler 開始時に Money Forward で選択中のグループになる。変更は次の crawler 実行後に反映され、MCP サーバーの再起動は不要。MCP サーバーはデータを書き込む tool を公開しない。
 
 ## 開発
 
