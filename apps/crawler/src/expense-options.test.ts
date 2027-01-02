@@ -39,7 +39,9 @@ vi.mock("./scrapers/category-candidates.js", () => ({
 }));
 vi.mock("./auth/login.js", () => ({ loginWithAuthState: vi.fn<() => Promise<void>>() }));
 vi.mock("./browser/context.js", () => ({
-  createBrowserContext: async () => ({ newPage: async () => ({}) }),
+  createBrowserContext: async (browser: { page: unknown }) => ({
+    newPage: async () => browser.page,
+  }),
 }));
 vi.mock("./logger.js", () => ({ debug: vi.fn<() => void>(), error: vi.fn<() => void>() }));
 vi.mock("./observability.js", () => ({ captureExceptionOnce: vi.fn<() => void>() }));
@@ -92,15 +94,26 @@ describe("toSourceName", () => {
   });
 });
 
+function fakePage() {
+  const workPage = {
+    goto: async () => {},
+    locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
+    close: vi.fn<() => Promise<void>>(async () => {}),
+  };
+  const page = {
+    goto: vi.fn<(url: string) => Promise<void>>(async () => {}),
+    context: () => ({ newPage: async () => workPage }),
+  };
+  return { page, workPage };
+}
+
 describe("readExpenseOptions", () => {
   test("reads every source and the expense categories outside any group", async () => {
-    const page = {
-      goto: async () => {},
-      locator: () => ({ first: () => ({ waitFor: async () => {} }) }),
-    };
+    const { page, workPage } = fakePage();
 
     await expect(readExpenseOptions(page as never)).resolves.toEqual(options);
-    expect(switchGroup).toHaveBeenCalledWith(page, "0");
+    expect(switchGroup).toHaveBeenCalledWith(workPage, "0");
+    expect(page.goto).toHaveBeenCalledWith("about:blank");
     expect(restoreGroup).toHaveBeenCalled();
   });
 });
@@ -242,12 +255,36 @@ describe("expense options service", () => {
 });
 
 describe("loadExpenseOptions", () => {
+  function launchWith(page: unknown) {
+    const close = vi.fn<() => Promise<void>>();
+    launch.mockResolvedValue({ close, page });
+    return close;
+  }
+
+  test.each([
+    ["restores the group", async () => {}, "timed out"],
+    [
+      "gives up on a stuck restore",
+      () => new Promise<void>(() => {}),
+      "Restoring the group selection",
+    ],
+  ])("%s before closing the browser at the deadline", async (_name, restore, message) => {
+    const { page, workPage } = fakePage();
+    const close = launchWith(page);
+    vi.mocked(loginWithAuthState).mockResolvedValue();
+    switchGroup.mockImplementationOnce(() => new Promise<void>(() => {}));
+    restoreGroup.mockReset().mockImplementationOnce(restore);
+
+    await expect(loadExpenseOptions(50, 50)).rejects.toThrow(message);
+    expect(workPage.close).toHaveBeenCalledBefore(restoreGroup);
+    expect(restoreGroup).toHaveBeenCalledBefore(close);
+  });
+
   test.each([
     ["the deadline passes", () => new Promise<void>(() => {}), "timed out"],
     ["the login fails", () => Promise.reject(new Error("login failed")), "login failed"],
   ])("closes the browser when %s", async (_name, login, message) => {
-    const close = vi.fn<() => Promise<void>>();
-    launch.mockResolvedValue({ close });
+    const close = launchWith({});
     vi.mocked(loginWithAuthState).mockImplementation(login);
 
     await expect(loadExpenseOptions(50)).rejects.toThrow(message);

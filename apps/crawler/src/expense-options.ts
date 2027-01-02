@@ -21,6 +21,7 @@ const DEADLINE_MS = 5 * 60 * 1000;
 const RESPONSE_WAIT_MS = 45 * 1000;
 const FRESH_MS = 10 * 60 * 1000;
 const FAILURE_KEEP_MS = 10 * 60 * 1000;
+const RESTORE_MS = 30 * 1000;
 
 export interface ExpenseOptions {
   sources: string[];
@@ -62,12 +63,8 @@ export function toSourceName(label: string): string {
   return label.replace(/\s*[(（][^()（）]*\d\s*円[)）]\s*$/, "").trim();
 }
 
-export async function readExpenseOptions(page: Page): Promise<ExpenseOptions> {
+async function readForms(page: Page): Promise<ExpenseOptions> {
   // The selected group can limit the accounts that the form offers.
-  await using groupScope = await createGroupScope(page);
-  if (!groupScope.originalGroup) {
-    throw new Error("Could not read the original Money Forward group selection.");
-  }
   await switchGroup(page, NO_GROUP_ID);
 
   await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
@@ -85,20 +82,61 @@ export async function readExpenseOptions(page: Page): Promise<ExpenseOptions> {
   return { sources, categories };
 }
 
-export async function loadExpenseOptions(deadlineMs = DEADLINE_MS): Promise<ExpenseOptions> {
+async function within<T>(ms: number, message: string, promise: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  try {
+    return await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function readExpenseOptions(
+  page: Page,
+  { deadline = new Promise<never>(() => {}), restoreMs = RESTORE_MS } = {},
+): Promise<ExpenseOptions> {
+  const groupScope = await Promise.race([createGroupScope(page), deadline]);
+  if (!groupScope.originalGroup) {
+    throw new Error("Could not read the original Money Forward group selection.");
+  }
+  // A separate tab, so that closing it stops an abandoned read before the group is restored.
+  const workPage = await Promise.race([page.context().newPage(), deadline]);
+  const restore = async () => {
+    await workPage.close();
+    // The loaded selector still shows the group from before the switch, which would skip restoring.
+    await page.goto("about:blank");
+    await groupScope[Symbol.asyncDispose]();
+  };
+  try {
+    return await Promise.race([readForms(workPage), deadline]);
+  } finally {
+    await within(restoreMs, "Restoring the group selection timed out.", restore());
+  }
+}
+
+export async function loadExpenseOptions(
+  deadlineMs = DEADLINE_MS,
+  restoreMs = RESTORE_MS,
+): Promise<ExpenseOptions> {
   const browser = await chromium.launch({ headless: true, timeout: 30000 });
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Reading expense options timed out.")), deadlineMs);
   });
-  const read = async () => {
+  // The deadline can pass while nothing is waiting for it, such as during the restore.
+  deadline.catch(() => {});
+  const logIn = async () => {
     const context = await createBrowserContext(browser, { useAuthState: true });
     const page = await context.newPage();
     await loginWithAuthState(page, context);
-    return readExpenseOptions(page);
+    return page;
   };
   try {
-    return await Promise.race([read(), deadline]);
+    const page = await Promise.race([logIn(), deadline]);
+    return await readExpenseOptions(page, { deadline, restoreMs });
   } finally {
     clearTimeout(timer);
     await browser.close();

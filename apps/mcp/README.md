@@ -88,7 +88,7 @@ codex mcp add moneyforward \
   -- node /absolute/path/to/mf-dashboard/apps/mcp/dist/index.cjs
 ```
 
-`getExpenseOptions` は、Money Forward ME の登録フォームにある支出元と、支出の大・中カテゴリを名前で返す読み取りツール。DB のグループには依存せず、crawler が Money Forward ME にログインして取得する。取得中は選択中のグループを「グループ選択なし」に切り替え、終わったら元に戻す。
+`getExpenseOptions` は、Money Forward ME の登録フォームにある支出元と、支出の大・中カテゴリを名前で返す読み取りツール。DB のグループには依存せず、crawler が Money Forward ME にログインして取得する。取得中は選択中のグループを「グループ選択なし」に切り替え、終わったら元に戻す (失敗や時間切れでも戻そうとする)。
 
 - 取得した一覧は、取得時刻 `fetchedAt` とともに crawler の状態ファイルと同じディレクトリの `expense-options.json` に保存し、10 分間は保存した一覧を返す
 - crawler の実行中は、10 分を過ぎていても保存した一覧を返す。保存した一覧がなければ実行中と返す
