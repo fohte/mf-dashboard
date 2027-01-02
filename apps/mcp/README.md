@@ -115,8 +115,10 @@ codex mcp add moneyforward \
 | `amount`                   | 金額 (1 以上の整数)                                    |
 | `description`              | 支出の内容                                             |
 | `source`                   | `getExpenseOptions` にある支出元の名前                 |
-| `category` / `subCategory` | 両方指定するか、両方省略する。省略すると自動で決める   |
+| `category` / `subCategory` | 両方指定するか、両方省略する                           |
 | `allowDuplicate`           | 重複の可能性で止まった支出を、別の支出として登録する   |
+
+カテゴリを省略した支出は、crawler の[カテゴリ決定](../../docs/setup.md#未分類取引のカテゴリ決定)が有効で判定できた場合だけ分類し、それ以外は未分類のままにする (`category` が `skipped`)。
 
 結果は、登録 (`status`)、カテゴリ (`category`)、SQLite への同期 (`sync`) を分けて返し、次の操作を文で添える。タイムアウトや通信の切断で結果がわからないときは、同じ `requestId` で `getExpenseRegistration` を呼ぶ。
 

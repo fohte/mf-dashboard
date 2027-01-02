@@ -361,6 +361,22 @@ describe("expense registration", () => {
     expect(text).toContain(JSON.stringify(registration, null, 2));
   });
 
+  it("重複を確認済みの登録は allowDuplicate を crawler へ送る", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(registration));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = await connectExpenseClient();
+
+    await client.callTool({
+      name: "registerExpense",
+      arguments: { ...input, allowDuplicate: true },
+    });
+
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string)).toEqual({
+      ...input,
+      allowDuplicate: true,
+    });
+  });
+
   it("requestId の状態を取得する", async () => {
     const { fetchMock, text } = await call("getExpenseRegistration", async () =>
       Response.json(registration),

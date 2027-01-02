@@ -125,7 +125,7 @@ export function registerExpenseTools(
     "registerExpense",
     {
       description:
-        "Money Forward ME に支出を 1 件登録する。支出元とカテゴリは getExpenseOptions の一覧にある名前から選び、推測しない。現金で払った支出は、一覧にある現金の支出元を選ぶ。カテゴリが決まらなければ category と subCategory を両方省略すると、自動で決まる。requestId は支出 1 件ごとに新しい UUID を作り、同じ支出の再試行では同じ requestId と同じ内容を使う (date を省略した場合は省略したままにする)。結果に書かれた指示に従うこと",
+        "Money Forward ME に支出を 1 件登録する。支出元とカテゴリは getExpenseOptions の一覧にある名前から選び、推測しない。現金で払った支出は、一覧にある現金の支出元を選ぶ。カテゴリが決まらなければ category と subCategory を両方省略する。省略した場合は crawler の設定に従って自動で判定し、決まらなければ未分類になる (結果の category が skipped)。requestId は支出 1 件ごとに新しい UUID を作り、同じ支出の再試行では同じ requestId と同じ内容を使う (date を省略した場合は省略したままにする)。結果に書かれた指示に従うこと",
       inputSchema: {
         requestId: requestIdSchema,
         date: z.iso.date().optional().describe("支払った日 (YYYY-MM-DD)。省略すると日本時間の当日"),
