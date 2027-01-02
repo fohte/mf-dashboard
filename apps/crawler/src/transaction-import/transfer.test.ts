@@ -25,7 +25,6 @@ describe("selectImportedChargeCandidates", () => {
         row({ mfId: "mf-b", description: "ExampleZZ Pay charge", accountName: "Card A" }),
         row({ mfId: "mf-c", description: "Example Pay charge", accountName: "Example Pay Card" }),
       ],
-      "2025-01-01",
       "2025-02-01",
       "Example.* Pay",
     );
@@ -51,7 +50,6 @@ describe("selectImportedChargeCandidates", () => {
         row({ mfId: "mf-f", accountName: "Example Pay Wallet" }),
         row({ mfId: "mf-g", description: "Other charge" }),
       ],
-      "2025-01-01",
       "2025-02-01",
       "Example Pay",
     );
@@ -70,18 +68,16 @@ describe("selectImportedChargeCandidates", () => {
             transferTargetAccountId: 2,
           }),
         ],
-        "2025-01-01",
         "2025-02-01",
         "Example Pay",
       ),
     ).toHaveLength(1);
   });
 
-  test("uses the later of the history range and crawler's oldest date", () => {
+  test("excludes rows before the oldest date", () => {
     expect(
       selectImportedChargeCandidates(
-        [row({ date: "2025-01-15" }), row({ mfId: "mf-b", date: "2025-02-01" })],
-        "2025-01-01",
+        [row({ date: "2025-01-31" }), row({ mfId: "mf-b", date: "2025-02-01" })],
         "2025-02-01",
         "Example Pay",
       ).map(({ mfId }) => mfId),
