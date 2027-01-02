@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { runCashFlowBackfillPhase } from "./cash-flow-backfill.js";
 import {
   handleCrawlerFailure,
   runAnalyticsPhase,
@@ -39,6 +40,9 @@ vi.mock("./crawler-phases.js", () => ({
   runScrapePhase: vi.fn<() => void>(),
   runSetupPhase: vi.fn<() => void>(),
 }));
+vi.mock("./cash-flow-backfill.js", () => ({
+  runCashFlowBackfillPhase: vi.fn<() => void>(),
+}));
 vi.mock("./scrapers/group.js", () => ({
   createGroupScope: vi.fn<() => void>(),
   isNoGroup: (groupId: string) => groupId === "0",
@@ -56,13 +60,10 @@ beforeEach(async () => {
     skipRefresh: false,
     cleanupGroups: false,
     authState: "configured",
-    dbPath: "/tmp/demo.db",
-    dbExists: true,
-    scrapeMode: "month",
-    isHistoryMode: false,
     isDebug: false,
     isHeaded: false,
   });
+  vi.mocked(runCashFlowBackfillPhase).mockResolvedValue(true);
   vi.mocked(runSetupPhase).mockResolvedValue({
     db: {} as never,
     browser: { close: vi.fn<() => Promise<void>>() } as never,
@@ -281,10 +282,6 @@ describe("runCrawler progress", () => {
       cleanupGroups: false,
       defaultGroupName: "Group B",
       authState: "configured",
-      dbPath: "/tmp/demo.db",
-      dbExists: true,
-      scrapeMode: "month",
-      isHistoryMode: false,
       isDebug: false,
       isHeaded: false,
     });
@@ -363,18 +360,35 @@ describe("runCrawler progress", () => {
     );
   });
 
-  test("history replacementsをcurrent dataと同じsave phaseへ渡す", async () => {
-    vi.mocked(runLoadPhase).mockReturnValue({
-      skipRefresh: false,
-      cleanupGroups: false,
-      authState: "configured",
-      dbPath: "/tmp/demo.db",
-      dbExists: true,
-      scrapeMode: "history",
-      isHistoryMode: true,
-      isDebug: false,
-      isHeaded: false,
+  test("補完は分析より前に実行し、失敗してグループ復元もできなくても通知まで進む", async () => {
+    vi.mocked(runCashFlowBackfillPhase).mockResolvedValueOnce(false);
+    vi.mocked(createGroupScope).mockResolvedValueOnce({
+      originalGroup: null,
+      [Symbol.asyncDispose]: vi.fn<() => Promise<void>>().mockRejectedValue(new Error("crashed")),
     });
+    const progress = await createCrawlerProgressReporter(path.join(tempDir, "state.json"), {
+      id: "run-a",
+      source: "test",
+      startedAt: "2026-07-01T00:00:00.000Z",
+    });
+
+    await runCrawler(progress);
+
+    expect(runCashFlowBackfillPhase).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      { activeAccountingMonth: "2026-07", groupIds: ["group-a"] },
+      expect.anything(),
+      progress,
+    );
+    expect(vi.mocked(runCashFlowBackfillPhase).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(runAnalyticsPhase).mock.invocationCallOrder[0]!,
+    );
+    expect(runNotificationPhase).toHaveBeenCalledOnce();
+    expect(notifyWebRefresh).toHaveBeenCalledOnce();
+  });
+
+  test("history replacementsをcurrent dataと同じsave phaseへ渡す", async () => {
     const historyMonths = [{ items: [], month: "2026-06" }];
     vi.mocked(runCashFlowHistoryPhase).mockImplementation(
       async (_db, _page, _config, _categoryDecision, _progress, publishHistory) => {

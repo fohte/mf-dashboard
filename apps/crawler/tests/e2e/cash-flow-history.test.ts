@@ -3,7 +3,11 @@ import type { Browser, BrowserContext } from "playwright";
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 import {
   ensureCurrentCashFlowView,
+  extractCashFlowFromPage,
+  openCashFlowPage,
+  readOldestSelectableMonth,
   scrapeCashFlowHistory,
+  selectCashFlowMonth,
   waitForCashFlowFetchApplied,
 } from "../../src/scrapers/cash-flow-history.js";
 import {
@@ -67,6 +71,26 @@ describe("scrapeCashFlowHistory", () => {
         expect(typeof item.amount).toBe("number");
         expect(["income", "expense", "transfer"]).toContain(item.type);
       }
+    });
+  });
+
+  test("選択欄で最古の月へ直接移動して戻れる", async () => {
+    await withNewPage(context, async (page) => {
+      await openCashFlowPage(page);
+      const current = await extractCashFlowFromPage(page);
+      const oldestMonth = await readOldestSelectableMonth(page);
+
+      expect(oldestMonth).toMatch(/^\d{4}-\d{2}$/);
+      expect(oldestMonth < current.month).toBe(true);
+
+      const period = await selectCashFlowMonth(page, oldestMonth);
+      const oldest = await extractCashFlowFromPage(page, period);
+      expect(oldest.month).toBe(oldestMonth);
+      expect(Array.isArray(oldest.items)).toBe(true);
+
+      await expect(selectCashFlowMonth(page, current.month)).resolves.toMatchObject({
+        month: current.month,
+      });
     });
   });
 

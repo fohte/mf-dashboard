@@ -7,13 +7,13 @@ import { createTestDb, resetTestDb, closeTestDb } from "../test-helpers";
 import type { CashFlowItem } from "../types";
 import {
   saveTransaction,
-  hasCashFlowPeriod,
+  getCashFlowFetchState,
+  hasTransactionsInRange,
   hasTransactionsForMonth,
   deleteTransactionsForMonth,
   saveTransactionsForMonth,
   saveTransactionsForMonths,
   findExistingTransactionMfIds,
-  getOldestCashFlowRefetchMonth,
   registerCashFlowRefetchMonth,
   getImportedChargeCandidateRows,
 } from "./transactions";
@@ -46,19 +46,41 @@ describe("registerCashFlowRefetchMonth", () => {
       expect.objectContaining({ month: "2026-04" }),
     ]);
   });
+});
 
-  test("取得可能な範囲内で最も古い登録月を返す", async () => {
-    await registerCashFlowRefetchMonth(db, "2025-01");
-    await registerCashFlowRefetchMonth(db, "2024-12");
+describe("getCashFlowFetchState", () => {
+  test("保存した期間と再取得の要求を返す", async () => {
+    await saveTransactionsForMonth(db, "2025-04", [], undefined, undefined, true);
     await registerCashFlowRefetchMonth(db, "2025-02");
 
-    await expect(getOldestCashFlowRefetchMonth(db, "2025-01")).resolves.toBe("2025-01");
+    await expect(getCashFlowFetchState(db)).resolves.toEqual({
+      periods: [{ month: "2025-04", periodEnd: "2025-04-30", updatedAt: expect.any(String) }],
+      groupPeriods: [],
+      refetchMonths: ["2025-02"],
+    });
   });
+});
 
-  test("取得可能な範囲より古い登録月を除外する", async () => {
-    await registerCashFlowRefetchMonth(db, "2024-12");
+describe("hasTransactionsInRange", () => {
+  test.each([
+    ["2025-03-25", "2025-04-24", true],
+    ["2025-04-02", "2025-04-30", false],
+  ])("%s から %s の取引の有無を返す", async (from, to, expected) => {
+    await saveTransactionsForMonth(db, "2025-04", [
+      {
+        mfId: "transaction-a",
+        date: "2025-04-01",
+        amount: 100,
+        type: "expense",
+        description: "Service A",
+        category: null,
+        subCategory: null,
+        isTransfer: false,
+        isExcludedFromCalculation: false,
+      },
+    ]);
 
-    await expect(getOldestCashFlowRefetchMonth(db, "2025-01")).resolves.toBeNull();
+    await expect(hasTransactionsInRange(db, { from, to })).resolves.toBe(expected);
   });
 });
 
@@ -641,7 +663,9 @@ describe("saveTransactionsForMonth", () => {
 
     expect(savedCount).toBe(0);
     await expect(db.select().from(schema.transactions).all()).resolves.toEqual([]);
-    await expect(hasCashFlowPeriod(db, "2025-04")).resolves.toBe(true);
+    await expect(getCashFlowFetchState(db)).resolves.toMatchObject({
+      periods: [{ month: "2025-04" }],
+    });
   });
 
   test("完全性を確認できない空入力では既存データを削除しない", async () => {

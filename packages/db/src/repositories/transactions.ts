@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, like, lt, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, like, lt, lte, sql } from "drizzle-orm";
 import type { Db, DbExecutor } from "../index";
 import { schema } from "../index";
 import type { CashFlowItem } from "../types";
@@ -80,13 +80,47 @@ export async function hasTransactionsForMonth(db: Db, month: string): Promise<bo
   return (result?.count ?? 0) > 0;
 }
 
-export async function hasCashFlowPeriod(db: Db, month: string): Promise<boolean> {
-  const result = await db
-    .select({ id: schema.cashFlowPeriods.id })
-    .from(schema.cashFlowPeriods)
-    .where(eq(schema.cashFlowPeriods.month, month))
+/** What has been saved and queued, from which the months still to fetch are decided. */
+export async function getCashFlowFetchState(db: Db) {
+  const [periods, groupPeriods, refetchMonths] = await Promise.all([
+    db
+      .select({
+        month: schema.cashFlowPeriods.month,
+        periodEnd: schema.cashFlowPeriods.periodEnd,
+        updatedAt: schema.cashFlowPeriods.updatedAt,
+      })
+      .from(schema.cashFlowPeriods)
+      .all(),
+    db
+      .select({
+        groupId: schema.groupCashFlowPeriods.groupId,
+        month: schema.groupCashFlowPeriods.month,
+        periodEnd: schema.groupCashFlowPeriods.periodEnd,
+        updatedAt: schema.groupCashFlowPeriods.updatedAt,
+      })
+      .from(schema.groupCashFlowPeriods)
+      .all(),
+    db
+      .select({ month: schema.cashFlowRefetchMonths.month })
+      .from(schema.cashFlowRefetchMonths)
+      .all(),
+  ]);
+  return { periods, groupPeriods, refetchMonths: refetchMonths.map(({ month }) => month) };
+}
+
+export type CashFlowFetchState = Awaited<ReturnType<typeof getCashFlowFetchState>>;
+
+export async function hasTransactionsInRange(
+  db: Db,
+  { from, to }: TransactionDateRange,
+): Promise<boolean> {
+  const row = await db
+    .select({ id: schema.transactions.id })
+    .from(schema.transactions)
+    .where(and(gte(schema.transactions.date, from), lte(schema.transactions.date, to)))
+    .limit(1)
     .get();
-  return result !== undefined;
+  return row !== undefined;
 }
 
 export async function registerCashFlowRefetchMonth(db: Db, month: string): Promise<void> {
@@ -96,19 +130,6 @@ export async function registerCashFlowRefetchMonth(db: Db, month: string): Promi
     .values({ month, createdAt: timestamp, updatedAt: timestamp })
     .onConflictDoNothing()
     .run();
-}
-
-export async function getOldestCashFlowRefetchMonth(
-  db: Db,
-  oldestEligibleMonth: string,
-): Promise<string | null> {
-  const result = await db
-    .select({ month: schema.cashFlowRefetchMonths.month })
-    .from(schema.cashFlowRefetchMonths)
-    .where(gte(schema.cashFlowRefetchMonths.month, oldestEligibleMonth))
-    .orderBy(asc(schema.cashFlowRefetchMonths.month))
-    .get();
-  return result?.month ?? null;
 }
 
 export async function deleteCashFlowRefetchMonth(db: DbExecutor, month: string): Promise<void> {

@@ -1,4 +1,5 @@
 import { closeDb } from "@mf-dashboard/db";
+import { runCashFlowBackfillPhase } from "./cash-flow-backfill.js";
 import { buildCleanupGroupIds } from "./cleanup-groups.js";
 import {
   handleCrawlerFailure,
@@ -28,13 +29,13 @@ import { notifyWebRefresh } from "./web-refresh.js";
 
 async function disposeGroupScope(
   groupScope: Awaited<ReturnType<typeof createGroupScope>>,
-  crawlFailed: boolean,
+  alreadyFailed: boolean,
 ): Promise<void> {
   try {
     await groupScope[Symbol.asyncDispose]();
   } catch (restoreError) {
-    if (!crawlFailed) throw restoreError;
-    warn("Group restoration also failed after the crawl had already failed");
+    if (!alreadyFailed) throw restoreError;
+    warn("Group restoration also failed after an earlier failure");
   }
 }
 
@@ -70,6 +71,7 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
     let originalGroup: Awaited<ReturnType<typeof createGroupScope>>["originalGroup"];
     const groupScope = await createGroupScope(activeRuntime.page);
     let crawlFailed = false;
+    let backfillFailed = false;
     try {
       originalGroup = groupScope.originalGroup;
       scrapeResult = await runScrapePhase(activeRuntime.page, config, progress);
@@ -86,6 +88,9 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
         CRAWLER_STEPS.institutionCategories,
         () => runInstitutionCategoryPhase(activeRuntime.page),
       );
+      const groupIds = scrapeResult.groupDataList
+        .filter((groupData) => !isNoGroup(groupData.group.id))
+        .map((groupData) => groupData.group.id);
       await runCrawlerStep(progress, CRAWLER_STEPS.databaseSave, () =>
         runCashFlowHistoryPhase(
           activeRuntime.db,
@@ -110,11 +115,16 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
             if (cleanupResult) info("Cleaned up groups not found in MoneyForward");
             return savedCounts;
           },
-          scrapeResult.groupDataList
-            .filter((groupData) => !isNoGroup(groupData.group.id))
-            .map((groupData) => groupData.group.id),
+          groupIds,
         ),
       );
+      backfillFailed = !(await runCashFlowBackfillPhase(
+        activeRuntime.db,
+        activeRuntime.page,
+        { activeAccountingMonth: scrapeResult.globalData.cashFlow.month, groupIds },
+        activeRuntime.categoryDecision,
+        progress,
+      ));
       await runCrawlerStep(progress, CRAWLER_STEPS.analytics, () =>
         runAnalyticsPhase(activeRuntime.db, scrapeResult.groupDataList),
       );
@@ -122,7 +132,8 @@ export async function runCrawler(progress: CrawlerProgressReporter): Promise<voi
       crawlFailed = true;
       throw err;
     } finally {
-      await disposeGroupScope(groupScope, crawlFailed);
+      // A failed backfill may leave the page unusable, which must not stop the notification.
+      await disposeGroupScope(groupScope, crawlFailed || backfillFailed);
     }
     const notificationStep = await progress.startStep(CRAWLER_STEPS.notification);
     const notificationFailure = await runNotificationPhase(

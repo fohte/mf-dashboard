@@ -168,12 +168,13 @@ pnpm --filter @mf-dashboard/crawler dev:scrape
 - Save crawler screenshots in `apps/crawler/debug/`.
 - To log in with saved auth state, use `loginWithAuthState` from `apps/crawler/src/auth/login.ts`.
 
-Scraping mode is inferred from database existence:
+Every run fetches cash flow in two steps:
 
-- If `data/moneyforward.db` exists, `month` mode re-fetches the current and previous accounting periods so delayed transactions and category updates are incorporated.
-- If it does not exist, `history` mode fetches from January of the previous year through the current accounting period.
-- For testing, set `SCRAPE_MODE=history` or `SCRAPE_MODE=month` to override detection.
-- To remove groups no longer present in Money Forward, run with `CLEANUP_GROUPS=true`. Otherwise, groups are only upserted and never deleted.
-- A row in `cash_flow_refetch_months` extends either mode through the oldest queued month within that same history limit. The row is removed only when that month's transactions are saved, so acquisition or save failures leave it queued for the next run.
+- It first re-fetches the current and previous accounting periods, so delayed transactions and category updates are incorporated.
+- It then backfills older months, newest first, down to the oldest month Money Forward offers. A month is fetched when the database lacks it for the no-group view or any group, saved it before its period ended, or has it in `cash_flow_refetch_months`. Each month is saved on its own, so the next run resumes where this one stopped.
+- The backfill stops after 3 consecutive failed months or when a manual expense is queued. Its failures are reported without failing the run. A month with saved transactions is never replaced by an empty result.
+- Backfilled months are not categorized, except queued refetch months from January of the previous year onward.
 
-To re-fetch historical data, delete `data/moneyforward.db`, then start the crawler. Confirm the database is the intended target before deleting it.
+To remove groups no longer present in Money Forward, run with `CLEANUP_GROUPS=true`. Otherwise, groups are only upserted and never deleted.
+
+To re-fetch a month, add it to `cash_flow_refetch_months`, then start the crawler. The row is removed only when that month's transactions are saved.
