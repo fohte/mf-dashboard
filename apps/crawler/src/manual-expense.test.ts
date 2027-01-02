@@ -323,6 +323,24 @@ describe("manual expense registration", () => {
     await expect(service.register(input({ amount: 600 }))).resolves.toBe("mismatch");
   });
 
+  test("does not requeue a request that is still being processed", async () => {
+    let finishSend = () => {};
+    mocks.submitExpense.mockImplementationOnce(async (...args: [Page, any]) => {
+      await new Promise<void>((resolve) => (finishSend = resolve));
+      return savesRow(...args);
+    });
+    const service = createService({ waitMs: 20 });
+    await service.register(input());
+    await vi.waitFor(() => expect(mocks.submitExpense).toHaveBeenCalled());
+
+    await expect(service.register(input())).resolves.toMatchObject({ status: "processing" });
+    expect(await saved()).toMatchObject({ status: "sending" });
+    finishSend();
+
+    await vi.waitFor(async () => expect((await saved())?.syncStatus).toBe("synced"));
+    expect(mocks.submitExpense).toHaveBeenCalledOnce();
+  });
+
   test("requires confirmation for the same content under another request ID", async () => {
     const service = createService();
     await service.register(input());
