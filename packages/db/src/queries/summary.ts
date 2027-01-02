@@ -1,5 +1,5 @@
 import { getJstDateParts, getJstYearMonthKey } from "@mf-dashboard/date-utils";
-import { eq, and, like, sql, inArray, or, notInArray } from "drizzle-orm";
+import { eq, and, gte, lt, ne, sql, inArray, or, notInArray } from "drizzle-orm";
 import { getDb, type Db, schema } from "../index";
 import {
   buildUncoveredGroupCashFlowDateCondition,
@@ -8,6 +8,7 @@ import {
   type GroupCashFlowPeriodRange,
 } from "../shared/group-cash-flow-view";
 import {
+  buildAccountCondition,
   buildGroupAccountCondition,
   getCashFlowAccountIdsForGroup,
   GROUP_NONE_ID,
@@ -80,18 +81,38 @@ export function buildRegularIncomeSum() {
   end)`.as("regular_income");
 }
 
+/** 口座ごとの所属グループ (グループ選択なしを除く) */
+export async function getAccountGroupIds(db: Db): Promise<Map<number, Set<string>>> {
+  const rows = await db
+    .select({
+      accountId: schema.groupAccounts.accountId,
+      groupId: schema.groupAccounts.groupId,
+    })
+    .from(schema.groupAccounts)
+    .where(ne(schema.groupAccounts.groupId, GROUP_NONE_ID))
+    .all();
+
+  const accountGroupIds = new Map<number, Set<string>>();
+  for (const { accountId, groupId } of rows) {
+    const groupIds = accountGroupIds.get(accountId);
+    if (groupIds) groupIds.add(groupId);
+    else accountGroupIds.set(accountId, new Set([groupId]));
+  }
+  return accountGroupIds;
+}
+
 /**
  * 振替の収入/支出分類を判定
  * @returns 'income' | 'expense' | null (nullは除外すべき振替)
  */
-export async function classifyTransfer(
-  db: Db,
+export function classifyTransfer(
+  accountGroupIds: Map<number, Set<string>>,
   accountIdSet: Set<number>,
   sourceAccountId: number,
   targetAccountId: number,
-): Promise<"income" | "expense" | null> {
+): "income" | "expense" | null {
   // 共通グループがある場合は内部振替として除外
-  if (await hasCommonGroup(db, sourceAccountId, targetAccountId)) {
+  if (hasCommonGroup(accountGroupIds, sourceAccountId, targetAccountId)) {
     return null;
   }
 
@@ -107,37 +128,25 @@ export async function classifyTransfer(
 }
 
 /**
- * 2つのアカウントが共通のグループ (グループ選択なしを除く) に属しているかチェック
+ * 2つのアカウントが共通のグループに属しているかチェック
  * 共通グループがある場合、振替は内部振替として収支にカウントしない
  */
-export async function hasCommonGroup(
-  db: Db,
+function hasCommonGroup(
+  accountGroupIds: Map<number, Set<string>>,
   accountId1: number,
   accountId2: number,
-): Promise<boolean> {
-  const groups1 = (
-    await db
-      .select({ groupId: schema.groupAccounts.groupId })
-      .from(schema.groupAccounts)
-      .where(eq(schema.groupAccounts.accountId, accountId1))
-      .all()
-  )
-    .map((g) => g.groupId)
-    .filter((id) => id !== GROUP_NONE_ID);
+): boolean {
+  const groups2 = accountGroupIds.get(accountId2);
+  return [...(accountGroupIds.get(accountId1) ?? [])].some((g) => groups2?.has(g));
+}
 
-  const groups2Set = new Set(
-    (
-      await db
-        .select({ groupId: schema.groupAccounts.groupId })
-        .from(schema.groupAccounts)
-        .where(eq(schema.groupAccounts.accountId, accountId2))
-        .all()
-    )
-      .map((g) => g.groupId)
-      .filter((id) => id !== GROUP_NONE_ID),
+// LIKE cannot use the date index, so match the date prefix with a range.
+function buildDatePrefixCondition(prefix: string) {
+  return and(
+    gte(schema.transactions.date, prefix),
+    // "~" sorts after every character of an ISO date.
+    lt(schema.transactions.date, `${prefix}~`),
   );
-
-  return groups1.some((g) => groups2Set.has(g));
 }
 
 async function getNormalTransactionMirrorKeys(
@@ -159,9 +168,9 @@ async function getNormalTransactionMirrorKeys(
     .from(schema.transactions)
     .where(
       and(
-        inArray(schema.transactions.accountId, accountIds),
+        buildAccountCondition(accountIds, Boolean(datePrefix)),
         sql`${schema.transactions.type} IN ('income', 'expense')`,
-        datePrefix ? like(schema.transactions.date, `${datePrefix}%`) : undefined,
+        datePrefix ? buildDatePrefixCondition(datePrefix) : undefined,
         buildUncoveredGroupCashFlowDateCondition(periods),
       ),
     )
@@ -204,10 +213,10 @@ export async function getDeduplicatedTransferIncome(
     .where(
       and(
         sql`${schema.transactions.type} = 'transfer'`,
-        inArray(schema.transactions.accountId, accountIds),
+        buildAccountCondition(accountIds, Boolean(dateCondition)),
         sql`${schema.transactions.transferTargetAccountId} IS NOT NULL`,
         notInArray(schema.transactions.transferTargetAccountId, accountIds),
-        dateCondition ? like(schema.transactions.date, `${dateCondition}%`) : sql`1=1`,
+        dateCondition ? buildDatePrefixCondition(dateCondition) : undefined,
         buildUncoveredGroupCashFlowDateCondition(periods),
       ),
     );
@@ -218,13 +227,14 @@ export async function getDeduplicatedTransferIncome(
   const seen = new Set<string>();
   const monthlyTotals = new Map<string, number>();
   const accountIdSet = new Set(accountIds);
+  const accountGroupIds = await getAccountGroupIds(db);
 
   for (const t of transfers) {
     if (!t.date || !t.transferTargetAccountId || t.accountId === null) continue;
 
     // classifyTransferで収入として判定される振替のみカウント
-    const classification = await classifyTransfer(
-      db,
+    const classification = classifyTransfer(
+      accountGroupIds,
       accountIdSet,
       t.accountId,
       t.transferTargetAccountId,
@@ -294,12 +304,13 @@ export async function getDeduplicatedTransferExpense(
         notInArray(schema.transactions.accountId, accountIds),
         sql`${schema.transactions.transferTargetAccountId} IS NOT NULL`,
         inArray(schema.transactions.transferTargetAccountId, accountIds),
-        dateCondition ? like(schema.transactions.date, `${dateCondition}%`) : sql`1=1`,
+        dateCondition ? buildDatePrefixCondition(dateCondition) : undefined,
         buildUncoveredGroupCashFlowDateCondition(periods),
       ),
     );
 
   const transfers = await query.all();
+  if (transfers.length === 0) return new Map();
   const normalTransactionKeys = await getNormalTransactionMirrorKeys(
     db,
     accountIds,
@@ -539,7 +550,7 @@ export async function getMonthlySummaryByMonth(
     .from(schema.transactions)
     .where(
       and(
-        like(schema.transactions.date, `${month}%`),
+        buildDatePrefixCondition(month),
         buildGroupTransactionCondition(accountIds, groupId),
         buildUncoveredGroupCashFlowDateCondition(periods),
       ),
@@ -556,11 +567,7 @@ export async function getMonthlySummaryByMonth(
   const transferExpenseMap = await getDeduplicatedTransferExpense(db, accountIds, month, periods);
   const transferExpense = transferExpenseMap.get(month) || 0;
   const displayedTotals = getDisplayedCashFlowTotals(
-    await getGroupCashFlowViewTransactions(
-      db,
-      groupId,
-      like(schema.transactions.date, `${month}%`),
-    ),
+    await getGroupCashFlowViewTransactions(db, groupId, buildDatePrefixCondition(month)),
   );
   const totalIncome = (result.regularIncome || 0) + transferIncome + displayedTotals.totalIncome;
   const totalExpense = (result.totalExpense || 0) + transferExpense + displayedTotals.totalExpense;
@@ -600,7 +607,7 @@ export async function getMonthlyCategoryTotals(
     .from(schema.transactions)
     .where(
       and(
-        like(schema.transactions.date, `${month}%`),
+        buildDatePrefixCondition(month),
         buildGroupTransactionCondition(accountIds, groupId),
         buildUncoveredGroupCashFlowDateCondition(periods),
       ),
@@ -617,21 +624,19 @@ export async function getMonthlyCategoryTotals(
   const categoryMap = new Map<string, CategoryTotal>();
 
   const accountIdSet = new Set(accountIds);
-  const transferClassifications = new Map<string, "income" | "expense" | null>();
+  const accountGroupIds = await getAccountGroupIds(db);
 
   for (const r of results) {
     let effectiveCategory = r.category;
     let effectiveType: "income" | "expense" = r.type as "income" | "expense";
 
     if (r.type === "transfer" && r.transferTargetAccountId !== null && r.accountId !== null) {
-      const pairKey = `${r.accountId}:${r.transferTargetAccountId}`;
-      if (!transferClassifications.has(pairKey)) {
-        transferClassifications.set(
-          pairKey,
-          await classifyTransfer(db, accountIdSet, r.accountId, r.transferTargetAccountId),
-        );
-      }
-      const classification = transferClassifications.get(pairKey) ?? null;
+      const classification = classifyTransfer(
+        accountGroupIds,
+        accountIdSet,
+        r.accountId,
+        r.transferTargetAccountId,
+      );
       if (classification === null) {
         // 内部振替として除外
         continue;
@@ -658,7 +663,7 @@ export async function getMonthlyCategoryTotals(
   const displayedTransactions = await getGroupCashFlowViewTransactions(
     db,
     groupId,
-    like(schema.transactions.date, `${month}%`),
+    buildDatePrefixCondition(month),
   );
   for (const transaction of displayedTransactions) {
     if (
@@ -723,7 +728,7 @@ export async function getYearToDateSummary(
     .from(schema.transactions)
     .where(
       and(
-        like(schema.transactions.date, `${yearPrefix}%`),
+        buildDatePrefixCondition(yearPrefix),
         buildGroupTransactionCondition(accountIds, groupId),
         buildUncoveredGroupCashFlowDateCondition(periods),
       ),
@@ -734,7 +739,7 @@ export async function getYearToDateSummary(
     .from(schema.transactions)
     .where(
       and(
-        like(schema.transactions.date, `${yearPrefix}%`),
+        buildDatePrefixCondition(yearPrefix),
         buildGroupTransactionCondition(accountIds, groupId),
         buildUncoveredGroupCashFlowDateCondition(periods),
       ),
@@ -765,11 +770,7 @@ export async function getYearToDateSummary(
     transferExpense += amount;
   }
   const displayedTotals = getDisplayedCashFlowTotals(
-    await getGroupCashFlowViewTransactions(
-      db,
-      groupId,
-      like(schema.transactions.date, `${yearPrefix}%`),
-    ),
+    await getGroupCashFlowViewTransactions(db, groupId, buildDatePrefixCondition(yearPrefix)),
   );
   const totalIncome = (result?.regularIncome || 0) + transferIncome + displayedTotals.totalIncome;
   const totalExpense = (result?.totalExpense || 0) + transferExpense + displayedTotals.totalExpense;

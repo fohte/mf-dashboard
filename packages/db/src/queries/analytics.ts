@@ -143,7 +143,7 @@ async function collectData(groupId: string, db: Db): Promise<CollectedData> {
   const dateThreshold = getDateThreshold();
 
   const holdingsRaw = await getHoldingsWithLatestValues(groupId, db);
-  const transactionsRaw = await getTransactions({ groupId }, db);
+  const transactionsRaw = await getTransactions({ groupId, startDate: dateThreshold }, db);
   const assetHistoryRaw = await getAssetHistory({ groupId }, db);
   const totalAssets = (await getLatestTotalAssets(groupId, db)) ?? 0;
   const categoryBreakdown = await getAssetBreakdownByCategory(groupId, db);
@@ -172,7 +172,7 @@ async function collectData(groupId: string, db: Db): Promise<CollectedData> {
 
   const currentMonth = getJstYearMonthKey();
   const transactions = transactionsRaw
-    .filter((t) => !t.isExcludedFromCalculation && t.date >= dateThreshold)
+    .filter((t) => !t.isExcludedFromCalculation)
     .filter((t) => t.date.slice(0, 7) !== currentMonth)
     .map((t) => ({
       date: t.date,

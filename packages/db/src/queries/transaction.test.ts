@@ -6,7 +6,12 @@ import {
   closeTestDb,
   createTestGroupCashFlowPeriod,
 } from "../test-helpers";
-import { getTransactions, getTransactionsByMonth, getTransactionsByAccountId } from "./transaction";
+import {
+  getTransactions,
+  getTransactionsByMonth,
+  getTransactionsByAccountId,
+  getTransactionYears,
+} from "./transaction";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
 let db: Db;
@@ -456,6 +461,81 @@ describe("getTransactions", () => {
   it("グループがない場合は空配列を返す", async () => {
     await resetTestDb(db);
     expect(await getTransactions(undefined, db)).toEqual([]);
+  });
+});
+
+describe("getTransactions の期間指定", () => {
+  it("startDate と endDate の両端を含めて返す", async () => {
+    const accountId = await createTestAccount("Bank A");
+    for (const date of ["2024-12-31", "2025-01-01", "2025-12-31", "2026-01-01"]) {
+      await createTransaction({ accountId, date, amount: 1_000, type: "expense" });
+    }
+
+    const result = await getTransactions({ startDate: "2025-01-01", endDate: "2025-12-31" }, db);
+
+    expect(result.map(({ date }) => date)).toEqual(["2025-12-31", "2025-01-01"]);
+  });
+
+  it("隣り合う保存済み期間と重なる期間をまとめ、間が空いた日は未取得明細を返す", async () => {
+    const accountId = await createTestAccount("Bank A");
+    const dates = ["2025-01-31", "2025-02-01", "2025-02-20", "2025-03-01", "2025-03-02"];
+    for (const date of dates) {
+      await createTransaction({ accountId, date, amount: 1_000, type: "expense" });
+    }
+    const periods = [
+      ["2025-01", "2025-01-01", "2025-01-31"],
+      ["2025-02", "2025-02-01", "2025-02-15"],
+      ["2025-03", "2025-02-10", "2025-02-19"],
+      ["2025-04", "2025-03-02", "2025-03-31"],
+    ];
+    for (const [month, periodStart, periodEnd] of periods) {
+      await createTestGroupCashFlowPeriod(db, {
+        groupId: TEST_GROUP_ID,
+        month,
+        periodStart,
+        periodEnd,
+        items: [],
+      });
+    }
+
+    const result = await getTransactions(undefined, db);
+
+    expect(result.map(({ date }) => date)).toEqual(["2025-03-01", "2025-02-20"]);
+  });
+});
+
+describe("getTransactionYears", () => {
+  it("グループの口座の明細と保存済み表示がある年を新しい順に返す", async () => {
+    const accountId = await createTestAccount("Bank A");
+    const now = new Date().toISOString();
+    const outsideAccount = await db
+      .insert(schema.accounts)
+      .values({ mfId: "mf_outside", name: "Bank B", type: "bank", createdAt: now, updatedAt: now })
+      .returning()
+      .get();
+    await createTransaction({ accountId, date: "2023-05-01", amount: 1_000, type: "expense" });
+    await createTransaction({ accountId, date: "2025-05-01", amount: 1_000, type: "expense" });
+    await createTransaction({
+      accountId: outsideAccount.id,
+      date: "2022-05-01",
+      amount: 1_000,
+      type: "expense",
+    });
+    const savedId = await createTransaction({
+      accountId: outsideAccount.id,
+      date: "2024-05-01",
+      amount: 1_000,
+      type: "expense",
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: TEST_GROUP_ID,
+      month: "2024-05",
+      periodStart: "2024-05-01",
+      periodEnd: "2024-05-31",
+      items: [{ mfId: savedId, type: "expense" }],
+    });
+
+    await expect(getTransactionYears(undefined, db)).resolves.toEqual(["2025", "2024", "2023"]);
   });
 });
 

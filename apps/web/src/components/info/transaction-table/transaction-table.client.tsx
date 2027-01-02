@@ -1,6 +1,8 @@
 "use client";
 
 import { ListOrdered } from "lucide-react";
+import type { Route } from "next";
+import { usePathname, useRouter } from "next/navigation";
 import { useRef } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "../../ui/card";
 import { Pagination } from "../../ui/pagination";
@@ -41,6 +43,8 @@ interface TransactionTableClientProps {
   pageSize?: number;
   isMonthView?: boolean;
   showYearSelector?: boolean;
+  /** Set when `transactions` holds only the year selected through the URL. */
+  serverYears?: { selected: string; available: string[] };
 }
 
 export function TransactionTableClient({
@@ -48,12 +52,15 @@ export function TransactionTableClient({
   pageSize = 50,
   isMonthView = false,
   showYearSelector = false,
+  serverYears,
 }: TransactionTableClientProps) {
   const scrollTargetRef = useRef<HTMLDivElement>(null);
   const dateFilter = useDateFilter();
   const selectedDate = dateFilter?.selectedDate ?? null;
   const onDateChange = dateFilter?.onDateChange;
 
+  const router = useRouter();
+  const pathname = usePathname();
   const dateRange = getDateRange(transactions);
 
   const {
@@ -90,15 +97,27 @@ export function TransactionTableClient({
     transactions,
     selectedDate,
     pageSize,
-    yearFilterEnabled: showYearSelector,
+    yearFilterEnabled: showYearSelector && !serverYears,
   });
 
+  const showServerYear = (year: string) => {
+    // Not useSearchParams, which would require a Suspense boundary on every page with this table.
+    const params = new URLSearchParams(window.location.search);
+    params.set("year", year);
+    setCurrentPage(0);
+    router.push(`${pathname}?${params.toString()}` as Route, { scroll: false });
+  };
+
+  const yearSelectorValue = serverYears?.selected ?? selectedYear;
   const yearSelector =
-    showYearSelector && selectedYear ? (
+    showYearSelector && yearSelectorValue ? (
       <Select
-        options={availableYears.map((year) => ({ value: year, label: `${year}年` }))}
-        value={selectedYear}
-        onChange={handleYearChange}
+        options={(serverYears?.available ?? availableYears).map((year) => ({
+          value: year,
+          label: `${year}年`,
+        }))}
+        value={yearSelectorValue}
+        onChange={serverYears ? showServerYear : handleYearChange}
         className="w-28"
         aria-label="年を選択"
         textCenter

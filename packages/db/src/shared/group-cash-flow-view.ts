@@ -1,4 +1,5 @@
-import { and, desc, eq, gt, lt, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { addDaysToIsoDateKey } from "@mf-dashboard/date-utils";
+import { and, asc, desc, eq, gt, lt, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { Db } from "../index";
 import { schema } from "../index";
 
@@ -39,10 +40,26 @@ export async function getGroupCashFlowPeriodRanges(
     .all();
 }
 
+/** 除外条件は明細の行ごとに期間の数だけ評価されるため、連続する期間はまとめる。 */
+function mergePeriods(periods: GroupCashFlowPeriodRange[]) {
+  const merged: Array<{ periodStart: string; periodEnd: string }> = [];
+  for (const { periodStart, periodEnd } of [...periods].sort((a, b) =>
+    a.periodStart.localeCompare(b.periodStart),
+  )) {
+    const last = merged.at(-1);
+    if (last && periodStart <= addDaysToIsoDateKey(last.periodEnd, 1)) {
+      if (periodEnd > last.periodEnd) last.periodEnd = periodEnd;
+    } else {
+      merged.push({ periodStart, periodEnd });
+    }
+  }
+  return merged;
+}
+
 export function buildUncoveredGroupCashFlowDateCondition(
   periods: GroupCashFlowPeriodRange[],
 ): SQL | undefined {
-  const uncoveredConditions = periods.map((period) =>
+  const uncoveredConditions = mergePeriods(periods).map((period) =>
     or(
       lt(schema.transactions.date, period.periodStart),
       gt(schema.transactions.date, period.periodEnd),
@@ -50,6 +67,33 @@ export function buildUncoveredGroupCashFlowDateCondition(
   );
 
   return uncoveredConditions.length > 0 ? and(...uncoveredConditions) : undefined;
+}
+
+function buildViewPeriodJoinCondition(groupId: string, hasDateRange = false) {
+  const periodGroupId = schema.groupCashFlowPeriods.groupId;
+  return and(
+    eq(schema.groupCashFlowPeriods.id, schema.groupCashFlowItems.periodId),
+    // The unary plus keeps SQLite from starting at the group's periods, which would read every
+    // saved item before applying the date range.
+    hasDateRange ? eq(sql`+${periodGroupId}`, groupId) : eq(periodGroupId, groupId),
+    buildGroupCashFlowDateRangeCondition(
+      schema.transactions.date,
+      schema.groupCashFlowPeriods.periodStart,
+      schema.groupCashFlowPeriods.periodEnd,
+    ),
+  );
+}
+
+export async function getGroupCashFlowViewYears(db: Db, groupId: string) {
+  return db
+    .selectDistinct({ year: sql<string>`substr(${schema.transactions.date}, 1, 4)` })
+    .from(schema.transactions)
+    .innerJoin(
+      schema.groupCashFlowItems,
+      eq(schema.groupCashFlowItems.mfId, schema.transactions.mfId),
+    )
+    .innerJoin(schema.groupCashFlowPeriods, buildViewPeriodJoinCondition(groupId))
+    .all();
 }
 
 export async function getGroupCashFlowViewTransactions(
@@ -81,15 +125,7 @@ export async function getGroupCashFlowViewTransactions(
     )
     .innerJoin(
       schema.groupCashFlowPeriods,
-      and(
-        eq(schema.groupCashFlowPeriods.id, schema.groupCashFlowItems.periodId),
-        eq(schema.groupCashFlowPeriods.groupId, groupId),
-        buildGroupCashFlowDateRangeCondition(
-          schema.transactions.date,
-          schema.groupCashFlowPeriods.periodStart,
-          schema.groupCashFlowPeriods.periodEnd,
-        ),
-      ),
+      buildViewPeriodJoinCondition(groupId, dateCondition !== undefined),
     )
     .leftJoin(schema.accounts, eq(schema.accounts.id, schema.transactions.accountId))
     .where(
@@ -102,6 +138,7 @@ export async function getGroupCashFlowViewTransactions(
       desc(schema.transactions.date),
       desc(schema.groupCashFlowPeriods.periodStart),
       desc(schema.groupCashFlowPeriods.id),
+      asc(schema.transactions.mfId),
     )
     .all();
 

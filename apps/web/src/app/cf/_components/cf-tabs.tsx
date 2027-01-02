@@ -79,5 +79,10 @@ interface CFTabContentProps {
 
 export function CFTabContent({ summaryContent, transactionsContent }: CFTabContentProps) {
   const { activeTab } = useCFTab();
-  return activeTab === "summary" ? summaryContent : transactionsContent;
+  // Without a wrapper per tab, React can remove the same node twice while the content streams in.
+  return (
+    <div key={activeTab} className="space-y-6">
+      {activeTab === "summary" ? summaryContent : transactionsContent}
+    </div>
+  );
 }

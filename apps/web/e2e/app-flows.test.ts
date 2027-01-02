@@ -193,6 +193,7 @@ test.describe("App flows", () => {
 
     await page.getByRole("button", { name: "サマリー" }).click();
     await expectLocation(page, "/cf");
+    await expect(page.getByText("累計収入").first()).toBeVisible();
 
     await page.locator('a[href="/cf/2025-12/"]').click();
     await expectLocation(page, "/cf/2025-12");
@@ -202,6 +203,35 @@ test.describe("App flows", () => {
     await page.getByRole("link", { name: "前の月" }).click();
     await expectLocation(page, "/cf/2025-11");
     await expectHeading(page, "収支 - 2025年11月");
+  });
+
+  test("keeps the tab and group when switching the transaction year", async ({ page }) => {
+    await page.goto("/demo_group_002/cf?tab=transactions");
+    await expectHeading(page, "収支");
+
+    const yearSelector = page.getByRole("combobox", { name: "年を選択" });
+    await yearSelector.click();
+    await page.getByRole("option", { name: "2025年" }).click();
+
+    await expectLocation(page, "/demo_group_002/cf", "?tab=transactions&year=2025");
+    await expect(yearSelector).toContainText("2025年");
+    await expect(page.getByPlaceholder("検索...")).toBeVisible();
+  });
+
+  test("shows the forecast of a balance alert selected on the transaction tab", async ({
+    page,
+  }) => {
+    await page.goto("/cf?tab=transactions");
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("button", { name: /通知/ }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+
+    const alert = page.getByRole("region", { name: "残高注意" }).getByRole("link").first();
+    // Whether a demo account runs low depends on the date the forecast starts from.
+    test.skip((await alert.count()) === 0, "No demo account has a balance alert");
+    await alert.click();
+
+    await expect(page.getByRole("dialog", { name: /の入出金詳細$/ })).toBeVisible();
   });
 
   test("disables monthly navigation at the available date boundaries", async ({ page }) => {

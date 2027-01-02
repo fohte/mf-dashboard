@@ -1,4 +1,3 @@
-import { getMonthlySummaries } from "@mf-dashboard/db";
 import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Metadata } from "next";
 import { Suspense } from "react";
@@ -9,14 +8,29 @@ import { TransactionStats } from "../../components/info/transaction-stats";
 import { TransactionTable } from "../../components/info/transaction-table/transaction-table";
 import { PageLayout } from "../../components/layout/page-layout";
 import { AmountDisplay } from "../../components/ui/amount-display";
+import { getAllMonthlySummaries } from "../../lib/monthly-summaries";
+import { isStaticExport } from "../../lib/static-export";
 import { CFTabProvider, CFTabSelector, CFTabContent } from "./_components/cf-tabs";
 
 export const metadata: Metadata = {
   title: "収支",
 };
 
-export async function CFContent({ groupId }: { groupId?: string }) {
-  const monthlySummaries = await getMonthlySummaries({ groupId });
+interface CFContentProps {
+  groupId?: string;
+  tab?: string | string[];
+  year?: string | string[];
+}
+
+export async function CFContent({ groupId, tab, year }: CFContentProps) {
+  // Render only the visible tab, so the browser never receives the transactions of the other one.
+  // A static export cannot read the URL, so it ships both tabs.
+  // The client tabs read the first value of a repeated parameter.
+  const activeTab = Array.isArray(tab) ? tab[0] : tab;
+  const rendersSummary = isStaticExport() || activeTab !== "transactions";
+  const rendersTransactions = isStaticExport() || activeTab === "transactions";
+
+  const monthlySummaries = rendersSummary ? await getAllMonthlySummaries(groupId) : [];
 
   // Group summaries by year
   const summariesByYear = monthlySummaries.reduce(
@@ -34,7 +48,7 @@ export async function CFContent({ groupId }: { groupId?: string }) {
   // Build href with groupId prefix
   const cfPath = groupId ? `/${groupId}/cf` : "/cf";
 
-  const summaryContent = (
+  const summaryContent = rendersSummary && (
     <>
       {/* Monthly chart */}
       <MonthlyIncomeExpenseChart groupId={groupId} />
@@ -95,7 +109,9 @@ export async function CFContent({ groupId }: { groupId?: string }) {
     </>
   );
 
-  const transactionsContent = <TransactionTable groupId={groupId} showYearSelector />;
+  const transactionsContent = rendersTransactions && (
+    <TransactionTable groupId={groupId} year={year} showYearSelector />
+  );
 
   return (
     <Suspense>
@@ -108,6 +124,10 @@ export async function CFContent({ groupId }: { groupId?: string }) {
   );
 }
 
-export default function PLPage() {
-  return <CFContent />;
+export default async function PLPage({ searchParams }: PageProps<"/cf">) {
+  const query: Awaited<PageProps<"/cf">["searchParams"]> = isStaticExport()
+    ? {}
+    : await searchParams;
+
+  return <CFContent tab={query.tab} year={query.year} />;
 }

@@ -28,6 +28,7 @@ export const getAllGroups = fn(() => []);
 
 // Query modules - transaction
 export const getTransactions = fn(() => []);
+export const getTransactionYears = fn(() => []);
 export const getTransactionsByMonth = fn(() => []);
 export const getTransactionsByAccountId = fn(() => []);
 

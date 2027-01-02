@@ -49,6 +49,35 @@ describe("NotificationPopover", () => {
     expect(screen.queryByText("通知はありません")).toBeNull();
   });
 
+  it.each([
+    ["/cf?year=2025", true, "#bank-forecast-account-2"],
+    ["/cf?tab=transactions", false, ""],
+  ])("%s で残高注意を選んだとき、遷移を止めるかは %s", (url, stopsNavigation, hash) => {
+    window.history.pushState(null, "", url);
+    render(
+      <NotificationPopover
+        errorAccounts={[]}
+        updatingAccounts={[]}
+        balanceAlerts={[{ accountId: 2, accountName: "銀行 B", forecastBalance: 100_000 }]}
+      />,
+    );
+
+    // A listener on the document runs after React's handlers, so it sees whether they stopped the link.
+    let stopped: boolean | undefined;
+    document.addEventListener(
+      "click",
+      (event) => {
+        stopped = event.defaultPrevented;
+        event.preventDefault();
+      },
+      { once: true },
+    );
+    fireEvent.click(screen.getByRole("link"));
+
+    expect(stopped).toBe(stopsNavigation);
+    expect(window.location.hash).toBe(hash);
+  });
+
   it("更新ステータスの口座を選択したことを通知する", () => {
     const onNavigate = vi.fn<() => void>();
     render(
