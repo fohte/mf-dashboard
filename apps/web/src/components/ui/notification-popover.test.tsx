@@ -50,11 +50,10 @@ describe("NotificationPopover", () => {
   });
 
   it.each([
-    ["/cf?year=2025", 1],
-    ["/cf?tab=transactions", 0],
-  ])("%s で残高注意を選ぶと URL を %i 回差し替える", (url, replaceCount) => {
+    ["/cf?year=2025", true, "#bank-forecast-account-2"],
+    ["/cf?tab=transactions", false, ""],
+  ])("%s で残高注意を選んだとき、遷移を止めるかは %s", (url, stopsNavigation, hash) => {
     window.history.pushState(null, "", url);
-    const replaceState = vi.spyOn(window.history, "replaceState");
     render(
       <NotificationPopover
         errorAccounts={[]}
@@ -63,12 +62,20 @@ describe("NotificationPopover", () => {
       />,
     );
 
-    const alertLink = screen.getByRole("link");
-    alertLink.addEventListener("click", (event) => event.preventDefault());
-    fireEvent.click(alertLink);
+    // A listener on the document runs after React's handlers, so it sees whether they stopped the link.
+    let stopped: boolean | undefined;
+    document.addEventListener(
+      "click",
+      (event) => {
+        stopped = event.defaultPrevented;
+        event.preventDefault();
+      },
+      { once: true },
+    );
+    fireEvent.click(screen.getByRole("link"));
 
-    expect(replaceState).toHaveBeenCalledTimes(replaceCount);
-    replaceState.mockRestore();
+    expect(stopped).toBe(stopsNavigation);
+    expect(window.location.hash).toBe(hash);
   });
 
   it("更新ステータスの口座を選択したことを通知する", () => {
