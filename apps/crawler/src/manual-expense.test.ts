@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => ({
   notifyWebRefresh: vi.fn<() => Promise<void>>(),
   login: vi.fn<() => Promise<void>>(),
   categorize: vi.fn<(options: { cashFlow: { items: CashFlowItem[] } }) => Promise<unknown>>(),
+  scrapeCategories: vi.fn<() => Promise<unknown[]>>(),
+  getAllGroups: vi.fn<() => Promise<{ id: string }[]>>(),
   categoryConfig: null as object | null,
   rows: [] as CashFlowItem[],
 }));
@@ -51,22 +53,14 @@ vi.mock("./scrapers/group.js", () => ({
   NO_GROUP_ID: "0",
   isNoGroup: (id: string) => id === "0",
   switchGroup: async () => {},
-  getAllGroups: async () => [{ id: "0" }, { id: "group-a" }],
+  getAllGroups: mocks.getAllGroups,
   createGroupScope: async () => ({
     originalGroup: { id: "group-a" },
     [Symbol.asyncDispose]: mocks.restoreGroup,
   }),
 }));
 vi.mock("./scrapers/category-candidates.js", () => ({
-  scrapeCategoryCandidates: async () => [
-    {
-      largeCategoryName: "Category A",
-      middleCategoryName: "Subcategory A",
-      largeCategoryId: "1",
-      middleCategoryId: "2",
-      isIncome: false,
-    },
-  ],
+  scrapeCategoryCandidates: mocks.scrapeCategories,
 }));
 vi.mock("./scrapers/cash-flow-history.js", () => ({
   extractCashFlowFromPage: mocks.extractCashFlow,
@@ -153,10 +147,15 @@ let lockPath: string;
 const originalDbPath = process.env.DB_PATH;
 const originalDryRun = process.env.DRY_RUN;
 
-function createService({ deadlineMs = 5000, waitMs = 5000 } = {}) {
+function createService({ deadlineMs = 5000, waitMs = 5000, afterFailure = () => {} } = {}) {
   return createManualExpenseService({
     processExpense: (withDb, expense) =>
-      processManualExpense(withDb, expense, { deadlineMs, restoreMs: 1000 }),
+      processManualExpense(withDb, expense, { deadlineMs, restoreMs: 1000 }).catch(
+        (err: unknown) => {
+          afterFailure();
+          throw err;
+        },
+      ),
     acquireLock: () => acquireCrawlerRunLock("expense", { lockPath }),
     optionsPath: path.join(tempDir, "expense-options.json"),
     waitMs,
@@ -205,6 +204,16 @@ beforeEach(async () => {
   }));
   mocks.updateCategory.mockResolvedValue({ ok: true });
   mocks.notifyWebRefresh.mockResolvedValue();
+  mocks.getAllGroups.mockReset().mockResolvedValue([{ id: "0" }, { id: "group-a" }]);
+  mocks.scrapeCategories.mockReset().mockResolvedValue([
+    {
+      largeCategoryName: "Category A",
+      middleCategoryName: "Subcategory A",
+      largeCategoryId: "1",
+      middleCategoryId: "2",
+      isIncome: false,
+    },
+  ]);
   mocks.login.mockReset().mockResolvedValue();
   mocks.categoryConfig = null;
   mocks.categorize.mockReset().mockImplementation(async ({ cashFlow }) => ({
@@ -242,10 +251,20 @@ describe("parseExpenseInput", () => {
   });
 
   test.each([
+    { date: "2025-01-01" },
+    { date: "2026-01-15" },
+    { amount: 1 },
+    { amount: Number.MAX_SAFE_INTEGER },
+  ])("accepts the boundary %o", (override) => {
+    expect(parseExpenseInput({ ...valid, ...override })).toEqual(input(override));
+  });
+
+  test.each([
     [{ requestId: "1" }, "requestId"],
     [{ date: "2026-01-16" }, "date"],
     [{ date: "2026-02-30" }, "date"],
-    [{ date: "2000-01-01" }, "date"],
+    [{ date: "2024-12-31" }, "date"],
+    [{ amount: Number.MAX_SAFE_INTEGER + 1 }, "amount"],
     [{ amount: 0 }, "amount"],
     [{ amount: 1.5 }, "amount"],
     [{ description: " " }, "description"],
@@ -322,22 +341,117 @@ describe("manual expense registration", () => {
     expect(mocks.submitExpense).not.toHaveBeenCalled();
   });
 
-  test("does not resend an expense that was saved before the process failed", async () => {
+  const crashAfterSaving = () =>
     mocks.submitExpense.mockImplementationOnce(async (...args: [Page, any]) => {
       await savesRow(...args);
       throw new Error("browser crashed");
     });
-    const service = createService();
 
-    await expect(service.register(input())).resolves.toMatchObject({ status: "unknown" });
+  const requested = { category: "Category A", subCategory: "Subcategory A" };
+
+  test.each([
+    { name: "a requested category", override: requested, category: "applied", updates: 1 },
+    { name: "no category", override: {}, category: "skipped", updates: 0 },
+  ])(
+    "finishes a registration saved before the process failed, with $name",
+    async ({ override, category, updates }) => {
+      crashAfterSaving();
+      const service = createService();
+      await expect(service.register(input(override))).resolves.toMatchObject({ status: "unknown" });
+
+      await expect(service.register(input(override))).resolves.toMatchObject({
+        status: "registered",
+        category,
+        sync: "synced",
+      });
+      expect(mocks.submitExpense).toHaveBeenCalledOnce();
+      expect(mocks.updateCategory).toHaveBeenCalledTimes(updates);
+      expect(mocks.notifyWebRefresh).toHaveBeenCalledOnce();
+    },
+  );
+
+  test("marks only the category as failed when it disappeared before the recovery", async () => {
+    crashAfterSaving();
+    const service = createService();
+    await service.register(input(requested));
+    mocks.scrapeCategories.mockResolvedValue([]);
+
+    await expect(service.register(input(requested))).resolves.toMatchObject({
+      status: "registered",
+      category: "failed",
+      sync: "synced",
+    });
+  });
+
+  test("does not write to Money Forward when recovering in a dry run", async () => {
+    crashAfterSaving();
+    const service = createService();
+    await service.register(input(requested));
+    process.env.DRY_RUN = "true";
+
+    await expect(service.register(input(requested))).resolves.toMatchObject({
+      status: "unknown",
+      reason: "dry_run",
+    });
+    expect(mocks.updateCategory).not.toHaveBeenCalled();
+  });
+
+  test("does not resend after the result could not be saved", async () => {
+    crashAfterSaving();
+    const dbPath = process.env.DB_PATH;
+    // Makes the database unreachable right after the failure.
+    const service = createService({
+      afterFailure: () => (process.env.DB_PATH = path.join(tempDir, "gone.db")),
+    });
+    await expect(service.register(input())).rejects.toThrow(DatabaseUnavailableError);
+    process.env.DB_PATH = dbPath;
+    expect(await saved()).toMatchObject({ status: "sending" });
+
     await expect(service.register(input())).resolves.toMatchObject({ status: "registered" });
     expect(mocks.submitExpense).toHaveBeenCalledOnce();
   });
 
   test.each([
+    { added: {}, status: "registered", updates: 1 },
+    { added: { description: "Another Store" }, status: "unknown", updates: 0 },
+    { added: { accountName: "Card A" }, status: "unknown", updates: 0 },
+  ])(
+    "takes the new row of an unconfirmed send as $status: $added",
+    async ({ added, status, updates }) => {
+      mocks.submitExpense.mockImplementationOnce(async () => {
+        mocks.rows.push(row(added));
+        return { kind: "unconfirmed" };
+      });
+
+      await expect(createService().register(input(requested))).resolves.toMatchObject({ status });
+      expect(mocks.updateCategory).toHaveBeenCalledTimes(updates);
+    },
+  );
+
+  test.each([
+    { appeared: [], sends: 1 },
+    { appeared: [{ description: secondId }], sends: 0 },
+  ])(
+    "reads Money Forward before retrying an interrupted send: $sends send(s)",
+    async ({ appeared, sends }) => {
+      await insert("sending", secondId, []);
+      const service = createService();
+      await service.resume();
+      expect(await saved(secondId)).toMatchObject({ status: "unknown", reason: "interrupted" });
+      for (const override of appeared) mocks.rows.push(row(override));
+
+      await expect(
+        service.register(input({ requestId: secondId, description: secondId })),
+      ).resolves.toMatchObject({ status: "registered" });
+      expect(mocks.submitExpense).toHaveBeenCalledTimes(sends);
+    },
+  );
+
+  test.each([
     { appeared: [], status: "registered", sends: 2 },
     { appeared: [{ description: "Another Store" }], status: "unknown", sends: 1 },
     { appeared: [{}, { mfId: "other" }], status: "unknown", sends: 1 },
+    { appeared: [{ accountName: "Card A" }], status: "unknown", sends: 1 },
   ])(
     "reads Money Forward before retrying an unknown result: $status with $sends send(s)",
     async ({ appeared, status, sends }) => {
@@ -580,5 +694,16 @@ describe("manual expense registration", () => {
     await expect(
       createService().register(input({ category: "Category A", subCategory: "Subcategory A" })),
     ).resolves.toMatchObject({ status: "registered", category: "failed", sync: "synced" });
+  });
+
+  test("keeps the group periods when the group list cannot be read", async () => {
+    const service = createService();
+    await service.register(input());
+    mocks.getAllGroups.mockResolvedValue([]);
+
+    await expect(
+      service.register(input({ requestId: secondId, allowDuplicate: true })),
+    ).resolves.toMatchObject({ status: "registered", sync: "failed" });
+    expect(await getDb().select().from(schema.groupCashFlowPeriods).all()).toHaveLength(1);
   });
 });

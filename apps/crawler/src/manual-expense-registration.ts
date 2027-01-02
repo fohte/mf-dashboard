@@ -7,6 +7,7 @@ import {
 } from "@mf-dashboard/db/repository/manual-expenses";
 import { saveScrapedDataBatch } from "@mf-dashboard/db/repository/save-scraped-data";
 import { registerCashFlowRefetchMonth } from "@mf-dashboard/db/repository/transactions";
+import type { CashFlowItem } from "@mf-dashboard/db/types";
 import type { Page } from "playwright";
 import { categorizeCashFlowMonth } from "./category-decision/categorize-cash-flow.js";
 import { loadCategoryDecisionConfig } from "./category-decision/config.js";
@@ -33,6 +34,7 @@ import { getAllGroups, isNoGroup, NO_GROUP_ID, switchGroup } from "./scrapers/gr
 import { getImportedHistoryRange } from "./transaction-import/importer.js";
 import { readSpendingSourceOptions } from "./transaction-import/money-forward.js";
 import { isMatchingImportedExpense } from "./transaction-import/reconcile.js";
+import { normalizeAccountName } from "./transaction-import/transfer.js";
 
 const DEADLINE_MS = 5 * 60 * 1000;
 
@@ -111,8 +113,21 @@ async function register(
   );
   // Rows that another registration or an imported payment already owns.
   const claimed = new Set([...registeredIds, ...importedIds]);
+  // Looked up before the recovery below, which can complete the registration.
+  const category = categories.find(
+    (candidate) =>
+      candidate.largeCategoryName === expense.category &&
+      candidate.middleCategoryName === expense.subCategory,
+  );
+  // Whether a new row can be taken for an unconfirmed send. A row of an account that does not
+  // read as the source cannot, since the format of account names is not guaranteed.
+  const isOwnRow = (item: CashFlowItem) =>
+    isMatchingImportedExpense(item, expense) &&
+    (!item.accountName ||
+      normalizeAccountName(item.accountName) === normalizeAccountName(expense.source));
 
   if (expense.previousMfIds) {
+    if (process.env.DRY_RUN === "true") return reject("dry_run");
     // The import can take the row of an unconfirmed send, so such a row still forbids sending.
     const unseen = findNewExpenseRows(
       new Set([...expense.previousMfIds, ...registeredIds]),
@@ -121,7 +136,7 @@ async function register(
     );
     const rows = unseen.filter((item) => !importedIds.has(item.mfId));
     const [row] = rows;
-    if (rows.length === 1 && row && isMatchingImportedExpense(row, expense)) {
+    if (rows.length === 1 && row && isOwnRow(row)) {
       return complete(row.mfId, period);
     }
     if (unseen.length > 0) return reject("ambiguous_existing_rows");
@@ -146,11 +161,6 @@ async function register(
   });
   if (unknown) return reject(unknown.reason, unknown.candidates);
   const source = options.find(({ name }) => name === expense.source)!;
-  const category = categories.find(
-    (candidate) =>
-      candidate.largeCategoryName === expense.category &&
-      candidate.middleCategoryName === expense.subCategory,
-  );
   if (process.env.DRY_RUN === "true") return reject("dry_run");
 
   const previousMfIds = findNewExpenseRows(new Set(), period.items, expense).map(
@@ -170,7 +180,9 @@ async function register(
     expense,
   );
   const [row] = rows;
-  if (rows.length !== 1 || !row) return reject("confirmation_failed");
+  if (rows.length !== 1 || !row || (result.kind === "unconfirmed" && !isOwnRow(row))) {
+    return reject("confirmation_failed");
+  }
   return complete(row.mfId, period);
 
   async function complete(mfId: string, period: CashFlowPeriod): Promise<void> {
