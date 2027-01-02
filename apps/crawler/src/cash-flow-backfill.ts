@@ -31,6 +31,8 @@ import {
 } from "./scrapers/cash-flow-history.js";
 import { NO_GROUP_ID, switchGroup } from "./scrapers/group.js";
 
+// shortcut: three adjacent months that always fail keep the older ones from being tried; order the
+// months by past failures if that happens.
 const MAX_CONSECUTIVE_FAILURES = 3;
 
 /** Returns the months to fetch, newest first. The two newest months belong to the daily update. */
@@ -109,8 +111,8 @@ async function backfillMonth(
 }
 
 /**
- * Fills in the months older than the daily update, one saved month at a time. It never throws, so
- * that the run goes on; it returns false when it reported a failure.
+ * Backfills the months older than the daily update. Fetch and save failures are reported and
+ * returned as false instead of thrown; progress reporting errors still propagate.
  */
 export async function runCashFlowBackfillPhase(
   db: Db,
@@ -139,7 +141,7 @@ export async function runCashFlowBackfillPhase(
     const months = selectBackfillMonths({ oldestMonth, activeAccountingMonth, groupIds, state });
     info(`Cash flow backfill: ${months.length} months to fetch`);
 
-    // The same range the payment import and manual expenses write to.
+    // Categorizing rewrites Money Forward rows, so months before last January are left untouched.
     const oldestCategorizedMonth = getHistoryMonthFromAnchor(
       activeAccountingMonth,
       getHistoryMaxMonthsFromAnchor(activeAccountingMonth) - 1,
@@ -179,7 +181,8 @@ export async function runCashFlowBackfillPhase(
       }
     }
 
-    // Money Forward may remember the selected month, and the daily update starts from this view.
+    // Money Forward may remember the selected month, and other scrapes wait for a visible table before
+    // returning to today, which a month without transactions does not show.
     if (stepId) await ensureCurrentCashFlowView(page);
   } catch (failure) {
     report("Cash flow backfill failed", failure);

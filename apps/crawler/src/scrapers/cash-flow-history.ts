@@ -147,16 +147,7 @@ export async function ensureCurrentCashFlowView(
   }
 
   debug("Clicking today button to navigate to the current accounting period");
-  await waitForCashFlowFetchApplied(page, async () => {
-    const [fetchResponse] = await Promise.all([
-      page.waitForResponse(
-        (response) => response.url().includes("/cf/fetch") && response.status() === 200,
-      ),
-      todayButton.click(),
-    ]);
-    const responseFailure = await fetchResponse.finished();
-    if (responseFailure) throw responseFailure;
-  });
+  await navigateCashFlow(page, () => todayButton.click());
 
   displayedState = await readDisplayedCashFlowState(page);
   if (!displayedState || !isCurrentAccountingPeriod(displayedState)) {
@@ -212,6 +203,19 @@ export async function waitForCashFlowFetchApplied(
   }
 }
 
+async function navigateCashFlow(page: Page, trigger: () => Promise<unknown>): Promise<void> {
+  await waitForCashFlowFetchApplied(page, async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (candidate) => candidate.url().includes("/cf/fetch") && candidate.status() === 200,
+      ),
+      trigger(),
+    ]);
+    const failure = await response.finished();
+    if (failure) throw failure;
+  });
+}
+
 export async function moveCashFlowPeriod(
   page: Page,
   direction: "previous" | "next",
@@ -223,16 +227,7 @@ export async function moveCashFlowPeriod(
       : "button.fc-button-next, span.fc-button-next";
   const button = page.locator(buttonSelector).first();
 
-  await waitForCashFlowFetchApplied(page, async () => {
-    const [response] = await Promise.all([
-      page.waitForResponse(
-        (candidate) => candidate.url().includes("/cf/fetch") && candidate.status() === 200,
-      ),
-      button.click(),
-    ]);
-    const failure = await response.finished();
-    if (failure) throw failure;
-  });
+  await navigateCashFlow(page, () => button.click());
 
   const nextPeriod = await readDisplayedCashFlowPeriod(page);
   return nextPeriod.month === currentPeriod.month ? null : nextPeriod;
@@ -266,17 +261,10 @@ export async function selectCashFlowMonth(page: Page, month: string): Promise<Ca
       `${SELECTABLE_MONTH}[data-year="${target.year}"][data-month="${target.month}"]`,
     );
     await page.locator(".fc-button-selectMonth").first().click();
-    await waitForCashFlowFetchApplied(page, async () => {
-      const [response] = await Promise.all([
-        page.waitForResponse(
-          (candidate) => candidate.url().includes("/cf/fetch") && candidate.status() === 200,
-        ),
-        // The item stays in a hidden container, so a pointer click cannot reach it.
-        item.evaluate((element) => (element as HTMLElement).click()),
-      ]);
-      const failure = await response.finished();
-      if (failure) throw failure;
-    });
+    // The item stays in a hidden container, so a pointer click cannot reach it.
+    await navigateCashFlow(page, () =>
+      item.evaluate((element) => (element as HTMLElement).click()),
+    );
   }
 
   const period = await readDisplayedCashFlowPeriod(page);

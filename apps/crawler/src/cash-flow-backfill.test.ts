@@ -20,6 +20,7 @@ import { createCrawlerProgressReporter, type CrawlerProgressReporter } from "./c
 import { info } from "./logger.js";
 import { captureExceptionOnce } from "./observability.js";
 import {
+  ensureCurrentCashFlowView,
   extractCashFlowFromPage,
   readOldestSelectableMonth,
   selectCashFlowMonth,
@@ -249,6 +250,21 @@ describe("runCashFlowBackfillPhase", () => {
 
     expect(selectedMonths()).toEqual(["2030-04", "2030-03", "2030-02"]);
     expect(await savedMonths()).toEqual([]);
+  });
+
+  test("成功を挟んだ失敗は連続に数えない", async () => {
+    vi.mocked(readOldestSelectableMonth).mockResolvedValue("2029-12");
+    failOn("2030-04", "2030-03", "2030-01");
+
+    await run();
+
+    expect(selectedMonths()).toEqual(["2030-04", "2030-03", "2030-02", "2030-01", "2029-12"]);
+  });
+
+  test("月を取得した後は当月の表示に戻す", async () => {
+    await run();
+
+    expect(ensureCurrentCashFlowView).toHaveBeenCalledWith(page);
   });
 
   test("失敗した月の保存済みデータと再取得の要求は残る", async () => {
