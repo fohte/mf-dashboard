@@ -277,6 +277,7 @@ describe("loadExpenseOptions", () => {
 
     await expect(loadExpenseOptions(50, 50)).rejects.toThrow(message);
     expect(workPage.close).toHaveBeenCalledBefore(restoreGroup);
+    expect(page.goto).toHaveBeenCalledBefore(restoreGroup);
     expect(restoreGroup).toHaveBeenCalledBefore(close);
   });
 
