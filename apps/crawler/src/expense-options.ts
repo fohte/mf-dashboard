@@ -20,6 +20,7 @@ const DEADLINE_MS = 5 * 60 * 1000;
 // Below the MCP server's request timeout, so that it receives "processing" instead of aborting.
 const RESPONSE_WAIT_MS = 45 * 1000;
 const FRESH_MS = 10 * 60 * 1000;
+const FAILURE_KEEP_MS = 10 * 60 * 1000;
 
 export interface ExpenseOptions {
   sources: string[];
@@ -110,8 +111,8 @@ export function createExpenseOptionsService({
   filePath = getExpenseOptionsPath(),
   waitMs = RESPONSE_WAIT_MS,
 } = {}): () => Promise<SavedExpenseOptions | "processing"> {
-  // A failed read stays here until one request has received the failure.
-  let pending: Promise<SavedExpenseOptions> | null = null;
+  // A failed read stays here for a while so that one request can receive the failure.
+  let pending: { result: Promise<SavedExpenseOptions>; failedAt: number } | null = null;
 
   async function fetchOptions(): Promise<SavedExpenseOptions> {
     const lock = await acquireLock();
@@ -132,12 +133,17 @@ export function createExpenseOptionsService({
     const saved = await readSavedOptions(filePath);
     if (saved && Date.now() - Date.parse(saved.fetchedAt) <= FRESH_MS) return saved;
 
-    if (!pending) {
-      pending = fetchOptions().then((options) => {
-        pending = null;
-        return options;
-      });
-      pending.catch(() => {});
+    if (!pending || Date.now() - pending.failedAt > FAILURE_KEEP_MS) {
+      const attempt = { result: fetchOptions(), failedAt: Number.POSITIVE_INFINITY };
+      attempt.result.then(
+        () => {
+          pending = null;
+        },
+        () => {
+          attempt.failedAt = Date.now();
+        },
+      );
+      pending = attempt;
     }
 
     let timer: NodeJS.Timeout | undefined;
@@ -145,7 +151,7 @@ export function createExpenseOptionsService({
       timer = setTimeout(() => resolve("processing"), waitMs);
     });
     try {
-      return await Promise.race([pending, timeout]);
+      return await Promise.race([pending.result, timeout]);
     } catch (err) {
       pending = null;
       // Old options are better than none while the crawler is running.

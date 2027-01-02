@@ -203,6 +203,42 @@ describe("expense options service", () => {
     await expect(get()).rejects.toThrow("read failed");
     await expect(get()).resolves.toEqual(saved);
   });
+
+  test.each([
+    ["reports", TEN_MINUTES, 1],
+    ["forgets", TEN_MINUTES + 1, 2],
+  ])("%s a failure that nobody received after %i ms", async (_name, elapsed, loads) => {
+    let fail!: (reason: Error) => void;
+    let released!: () => void;
+    const failureSettled = new Promise<void>((resolve) => (released = resolve));
+    const load = vi
+      .fn<() => Promise<ExpenseOptions>>()
+      .mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
+      .mockResolvedValue(options);
+    const get = createExpenseOptionsService({
+      load,
+      acquireLock: async () => {
+        const lock = await acquireLock();
+        const release = async () => {
+          await lock.release();
+          released();
+        };
+        return { ...lock, release };
+      },
+      filePath,
+      waitMs: 500,
+    });
+    await expect(get()).resolves.toBe("processing");
+    fail(new Error("read failed"));
+    await failureSettled;
+    // The failure is recorded in the microtasks that follow the release.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    setElapsed(elapsed);
+    await get().catch(() => {});
+
+    expect(load).toHaveBeenCalledTimes(loads);
+  });
 });
 
 describe("loadExpenseOptions", () => {
