@@ -5,6 +5,8 @@ import { debug, info, warn } from "../logger.js";
 
 const DEFAULT_MAX_WAIT_MINUTES = 20;
 const POLL_INTERVAL_MS = 30000; // 30 seconds
+// Some institutions never finish updating, so waiting longer without progress is pointless.
+const STALL_TIMEOUT_MS = 3 * 60 * 1000;
 const NAVIGATION_RETRY_DELAY_MS = 1000;
 const NAVIGATION_TIMEOUT_MS = 60000;
 
@@ -145,6 +147,9 @@ export async function clickRefreshButton(
   info("Waiting for all updates to complete on /accounts page...");
 
   const startTime = Date.now();
+  let lastStatus = "";
+  let lastChangedAt = startTime;
+  let stalled = false;
 
   while (Date.now() - startTime < maxWaitTimeMs) {
     const { incompleteAccounts, remainingCount } = await getRefreshStatus(page);
@@ -164,16 +169,27 @@ export async function clickRefreshButton(
       return { completed: true, incompleteAccounts: [] };
     }
 
+    const status = JSON.stringify([remainingCount, [...incompleteAccounts].sort()]);
+    if (status !== lastStatus) {
+      lastStatus = status;
+      lastChangedAt = Date.now();
+    } else if (Date.now() - lastChangedAt >= STALL_TIMEOUT_MS) {
+      stalled = true;
+      break;
+    }
+
     // Wait and navigate to accounts page again to get fresh status
     // Using goto instead of reload to avoid ERR_ABORTED when frame is detached
     await page.waitForTimeout(pollIntervalMs);
     await navigateToAccountsPage(page);
   }
 
-  // Timeout: get list of accounts still updating
   const { incompleteAccounts, remainingCount } = await getRefreshStatus(page);
 
-  warn(`Max wait time exceeded. ${incompleteAccounts.length} accounts still updating:`);
+  const reason = stalled
+    ? `No progress for ${STALL_TIMEOUT_MS / 60000} minutes.`
+    : "Max wait time exceeded.";
+  warn(`${reason} ${incompleteAccounts.length} accounts still updating:`);
   for (const account of incompleteAccounts) {
     warn(`  - ${account}`);
   }

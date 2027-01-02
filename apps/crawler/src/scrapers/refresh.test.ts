@@ -1,12 +1,109 @@
 import type { Page } from "playwright";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { warn } from "../logger.js";
 import {
+  clickRefreshButton,
   getMaxWaitMinutes,
   getRefreshStatus,
   navigateToAccountsPage,
   summarizeRefreshRows,
   type RefreshStatusRow,
 } from "./refresh.js";
+
+vi.mock("../logger.js", () => ({
+  debug: vi.fn<() => void>(),
+  info: vi.fn<() => void>(),
+  warn: vi.fn<() => void>(),
+}));
+
+describe("clickRefreshButton", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(warn).mockClear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  // Returns a page whose updating institutions depend on the seconds elapsed since the wait began.
+  function createPage(updatingAt: (elapsedSeconds: number) => string[]): Page {
+    // The scraper waits 3 seconds after the click before it starts measuring.
+    const waitStartTime = Date.now() + 3000;
+    let names: string[] = [];
+    const row = (index: number) => ({
+      locator: (selector: string) =>
+        selector === "td.account-status"
+          ? { allTextContents: async () => ["更新中"] }
+          : { first: () => ({ count: async () => 1, textContent: async () => names[index] }) },
+    });
+    const rows = {
+      count: async () => {
+        names = updatingAt((Date.now() - waitStartTime) / 1000);
+        return names.length;
+      },
+      nth: row,
+    };
+
+    return {
+      goto: async () => null,
+      isClosed: () => false,
+      locator: (selector: string) =>
+        selector.startsWith("#account-table") ? rows : { first: () => ({ click: async () => {} }) },
+      waitForTimeout: async (ms: number) => {
+        vi.advanceTimersByTime(ms);
+      },
+    } as unknown as Page;
+  }
+
+  async function run(updatingAt: (elapsedSeconds: number) => string[], maxWaitMinutes = 20) {
+    let elapsedSeconds = 0;
+    const result = await clickRefreshButton(createPage(updatingAt), {
+      maxWaitMinutes,
+      onWaiting: (progress) => {
+        elapsedSeconds = progress.elapsedSeconds;
+      },
+    });
+    return { elapsedSeconds, result };
+  }
+
+  test("更新中がなければすぐに完了する", async () => {
+    await expect(run(() => [])).resolves.toEqual({
+      elapsedSeconds: 0,
+      result: { completed: true, incompleteAccounts: [] },
+    });
+  });
+
+  test("3分間変化がなければ打ち切る", async () => {
+    await expect(run(() => ["Institution A"])).resolves.toEqual({
+      elapsedSeconds: 180,
+      result: { completed: false, incompleteAccounts: ["Institution A"], remainingCount: 1 },
+    });
+    expect(warn).toHaveBeenCalledWith("No progress for 3 minutes. 1 accounts still updating:");
+  });
+
+  test.each([
+    { name: "件数が減る", after: ["Institution A"] },
+    { name: "件数が同じで名前が変わる", after: ["Institution A", "Institution C"] },
+  ])("$nameと3分を数え直す", async ({ after }) => {
+    const { elapsedSeconds, result } = await run((elapsed) =>
+      elapsed < 150 ? ["Institution A", "Institution B"] : after,
+    );
+
+    expect(elapsedSeconds).toBe(330);
+    expect(result.incompleteAccounts).toEqual(after);
+  });
+
+  test("減り続ける間は上限まで待つ", async () => {
+    const accounts = ["Institution A", "Institution B", "Institution C", "Institution D"];
+
+    await expect(run((elapsed) => accounts.slice(Math.floor(elapsed / 150)), 8)).resolves.toEqual({
+      elapsedSeconds: 450,
+      result: { completed: false, incompleteAccounts: ["Institution D"], remainingCount: 1 },
+    });
+    expect(warn).toHaveBeenCalledWith("Max wait time exceeded. 1 accounts still updating:");
+  });
+});
 
 describe("getMaxWaitMinutes", () => {
   test.each([undefined, "", "0", "-1", "Infinity", "NaN"])(
