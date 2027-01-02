@@ -3,7 +3,7 @@ import type { ManualExpense } from "@mf-dashboard/db/repository/manual-expenses"
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import { findNewExpenseRows } from "../expense-registration.js";
 import type { ImportedTransaction } from "./api.js";
-import { normalizeAccountName } from "./transfer.js";
+import { containsAccount, normalizeAccountName } from "./transfer.js";
 
 export interface ImportedPaymentGroup {
   key: string;
@@ -97,6 +97,8 @@ export function findForeignManualExpenseIds(
         !claimedIds.has(item.mfId) &&
         !ids.has(item.mfId) &&
         !previousMfIds.includes(item.mfId) &&
+        // A row of the imported account may be the payment that the import sent.
+        !(item.accountName && containsAccount(item.accountName, account)) &&
         isMatchingImportedExpense(item, expense),
     );
     if (row) ids.add(row.mfId);

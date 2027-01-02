@@ -942,6 +942,34 @@ describe("runImportedPaymentImport", () => {
     },
   );
 
+  test("recovers a payment whose row an unconfirmed manual expense also matches", async () => {
+    const awaiting = payment(1, "2025-03-12");
+    mocks.fetchImportedTransactions.mockResolvedValue({
+      account: "Example Pay",
+      refreshError: null,
+      transactions: [awaiting],
+    });
+    databaseMappings = [mappingFor(awaiting, null)];
+    mocks.getManualExpenses.mockResolvedValue([
+      {
+        source: "Another Wallet",
+        mfId: null,
+        previousMfIds: [],
+        date: awaiting.date,
+        amount: awaiting.amount,
+        description: awaiting.description,
+      } as unknown as ManualExpense,
+    ]);
+    setServerItems("2025-03", [
+      { ...cashFlowItem("mf-existing", awaiting.date), accountName: "Example Pay" },
+    ]);
+
+    await runImportedPaymentImport(page, "http://source.example");
+
+    expect(databaseMappings).toEqual([mappingFor(awaiting, "mf-existing")]);
+    expect(mocks.submitImportedPayment).not.toHaveBeenCalled();
+  });
+
   test("maps only the required number when matching rows are in excess", async () => {
     mocks.fetchImportedTransactions.mockResolvedValue({
       account: "Example Pay",
