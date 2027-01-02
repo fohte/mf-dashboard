@@ -146,6 +146,28 @@ erDiagram
         text updated_at
     }
 
+    manual_expenses {
+        text request_id PK
+        text input_date "NULL when the request omitted the date"
+        text date
+        integer amount
+        text description
+        text source
+        text category
+        text sub_category
+        boolean allow_duplicate
+        text status
+        text reason
+        json candidates
+        json previous_mf_ids "non-NULL once the expense may have been sent"
+        text mf_id UK
+        text category_status
+        text sync_status
+        text queued_at
+        text created_at
+        text updated_at
+    }
+
     group_cash_flow_periods {
         integer id PK
         text group_id FK "CASCADE"
@@ -277,6 +299,7 @@ erDiagram
 | transactions                | transactions_account_id_idx                           | INDEX  | account_id                                |
 | cash_flow_periods           | cash_flow_periods_month_idx                           | UNIQUE | month                                     |
 | imported_payments           | imported_payments_money_forward_transaction_id_unique | UNIQUE | money_forward_transaction_id              |
+| manual_expenses             | manual_expenses_mf_id_unique                          | UNIQUE | mf_id                                     |
 | group_cash_flow_periods     | group_cash_flow_periods_group_month_idx               | UNIQUE | group_id, month                           |
 | group_cash_flow_items       | group_cash_flow_items_period_mf_idx                   | UNIQUE | period_id, mf_id                          |
 | group_cash_flow_items       | group_cash_flow_items_mf_id_idx                       | INDEX  | mf_id                                     |

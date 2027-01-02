@@ -51,13 +51,15 @@
 
 取得済み日付の全体・月別一覧には、口座が `group_accounts` にない明細も表示済みの内容で含まれます。口座別一覧は従来どおりグループ内口座を対象にします。`getTransactions` に `includeTransferTargetAccounts: true` を渡す口座収支予測は、保存済み表示を使わず、生の取引と口座所属で判定します。
 
-`getAvailableMonths` はグループ内口座の取引の最古の月から現在の JST 月までを返します。保有資産、負債、資産推移は保存済みグループ表示の対象外です。
+`getAvailableMonths` はグループの対象となる取引の最古の月から現在の JST 月までを返します。対象はグループ内口座の取引で、「グループ選択なし」の場合は後述の取引も含みます。保有資産、負債、資産推移は保存済みグループ表示の対象外です。
 
 チャット SQL sandbox では、取得済み日付の `transactions` は表示明細だけに限定され、表示値で上書きされます。表示で振替の明細は `is_internal_transfer = 1` として収支から除外します。sandbox は `group_cash_flow_periods` と `group_cash_flow_items` を公開しません。sandbox の `transactions` は現在グループに限定済みなので、SQL で `group_accounts` や `:groupId` により再度絞りません。口座別・他のグループ別テーブルでは、それぞれの説明に従って絞ります。
 
 ## グループ選択なし
 
 グループ ID が `0` の「グループ選択なし」には保存済みグループ表示を使いません。また、すべての口座に付く「グループ選択なし」は、口座間の共通ユーザー定義グループとして扱いません。そう扱うと、共通グループ判定を使う経路ですべての振替が内部振替として除外されます。
+
+一覧 (全体・月別)、`getAvailableMonths`、月別収支、年初来収支、分類別合計、SQL sandbox の `transactions` は、解約などで `group_accounts` から外れた口座の明細と、`account_id` が `NULL` の収入・支出も対象にします (`NULL` の振替は含めません)。`accounts` にある全口座をグループ内とみなすため、両口座がそろう振替は収支に数えず、sandbox では `is_internal_transfer = 1` になります。口座別一覧、`includeTransferTargetAccounts: true` の口座収支予測、sandbox の `accounts` などのほかのテーブルは、`group_accounts` の口座が対象です。
 
 ## 関連コード
 

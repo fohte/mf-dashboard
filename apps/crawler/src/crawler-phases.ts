@@ -435,6 +435,39 @@ async function categorizeCashFlowIfConfigured(
   });
 }
 
+/** Keeps only the group's items that the no-group view also has. */
+export function toGroupCashFlowPeriod(
+  groupId: string,
+  month: string,
+  groupCashFlow: CashFlowSummary,
+  noGroupMonth: CashFlowSummary,
+): GroupCashFlowPeriodReplacement {
+  const noGroupMfIds = new Set(noGroupMonth.items.map(({ mfId }) => mfId));
+  const periodStart = groupCashFlow.periodStart ?? noGroupMonth.periodStart;
+  const periodEnd = groupCashFlow.periodEnd ?? noGroupMonth.periodEnd;
+  if (!periodStart || !periodEnd) {
+    throw new Error("Group cash flow period range was not available");
+  }
+
+  return {
+    groupId,
+    month,
+    periodStart,
+    periodEnd,
+    isComplete: groupCashFlow.isComplete === true,
+    items: groupCashFlow.items
+      .filter((item) => noGroupMfIds.has(item.mfId))
+      .map(({ mfId, type, category, subCategory, isTransfer, isExcludedFromCalculation }) => ({
+        mfId,
+        type,
+        category,
+        subCategory,
+        isTransfer,
+        isExcludedFromCalculation,
+      })),
+  };
+}
+
 async function scrapeGroupCashFlowPeriods(options: {
   page: Page;
   groupIds: string[];
@@ -464,35 +497,9 @@ async function scrapeGroupCashFlowPeriods(options: {
       const noGroupMonth = historyResults[index]?.data;
       if (!noGroupMonth) throw new Error("No-group cash flow month was not available");
 
-      const noGroupMfIds = new Set(noGroupMonth.items.map(({ mfId }) => mfId));
-      const matchedItems = groupCashFlow.items.filter((item) => {
-        if (noGroupMfIds.has(item.mfId)) return true;
-        skippedGroupItems += 1;
-        return false;
-      });
-      const periodStart = groupCashFlow.periodStart ?? noGroupMonth.periodStart;
-      const periodEnd = groupCashFlow.periodEnd ?? noGroupMonth.periodEnd;
-      if (!periodStart || !periodEnd) {
-        throw new Error("Group cash flow period range was not available");
-      }
-
-      groupCashFlowPeriods.push({
-        groupId,
-        month,
-        periodStart,
-        periodEnd,
-        isComplete: groupCashFlow.isComplete === true,
-        items: matchedItems.map(
-          ({ mfId, type, category, subCategory, isTransfer, isExcludedFromCalculation }) => ({
-            mfId,
-            type,
-            category,
-            subCategory,
-            isTransfer,
-            isExcludedFromCalculation,
-          }),
-        ),
-      });
+      const period = toGroupCashFlowPeriod(groupId, month, groupCashFlow, noGroupMonth);
+      skippedGroupItems += groupCashFlow.items.length - period.items.length;
+      groupCashFlowPeriods.push(period);
     }
   }
 

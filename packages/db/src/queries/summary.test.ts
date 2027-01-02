@@ -114,7 +114,7 @@ async function createExternalAccount(name: string): Promise<number> {
 }
 
 async function createTransaction(data: {
-  accountId: number;
+  accountId: number | null;
   date: string;
   amount: number;
   type: "income" | "expense" | "transfer";
@@ -1650,7 +1650,7 @@ describe("buildGroupTransactionCondition", () => {
       })
       .run();
 
-    const condition = buildGroupTransactionCondition([groupAccountId]);
+    const condition = buildGroupTransactionCondition([groupAccountId], TEST_GROUP_ID);
     const results = await db.select().from(schema.transactions).where(condition).all();
 
     expect(results).toHaveLength(2);
@@ -1938,5 +1938,193 @@ describe("getDeduplicatedTransferExpense", () => {
 
     // グループ外→グループ内の振替ではないのでカウントされない
     expect(result.get("2025-04")).toBeUndefined();
+  });
+});
+
+describe("グループ選択なしの未登録口座・解約済み口座", () => {
+  async function createClosedAccount(name: string): Promise<number> {
+    const now = new Date().toISOString();
+    const account = await db
+      .insert(schema.accounts)
+      .values({
+        mfId: `mf_closed_${name}`,
+        name,
+        type: "bank",
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning()
+      .get();
+    return account.id;
+  }
+
+  async function getTotals(groupId: string) {
+    const summaries = await getMonthlySummaries({ groupId }, db);
+    const byMonth = await getMonthlySummaryByMonth("2025-04", groupId, db);
+    const yearToDate = await getYearToDateSummary({ year: 2025, groupId }, db);
+    const categories = await getMonthlyCategoryTotals("2025-04", groupId, db);
+    return {
+      oldestMonth: summaries.at(-1)?.month,
+      availableFrom: (await getAvailableMonths(groupId, db)).at(-1)?.month,
+      monthly: [byMonth?.totalIncome, byMonth?.totalExpense],
+      fromSummaries: summaries
+        .filter(({ month }) => month === "2025-04")
+        .map(({ totalIncome, totalExpense }) => [totalIncome, totalExpense])[0],
+      yearly: [yearToDate.totalIncome, yearToDate.totalExpense],
+      categories: categories
+        .map(({ category, type, totalAmount }) => `${type}:${category}:${totalAmount}`)
+        .sort(),
+    };
+  }
+
+  async function listAmounts(groupId: string) {
+    const byMonth = await getTransactionsByMonth("2025-04", groupId, db);
+    const all = await getTransactions({ groupId }, db);
+    expect(all.map(({ id }) => id)).toEqual(byMonth.map(({ id }) => id));
+    return byMonth.map(({ amount, type }) => `${type}:${amount}`).sort();
+  }
+
+  it("口座がNULLの収入・支出を、登録口座がなくても一覧と収支に含める", async () => {
+    await createTransaction({
+      accountId: null,
+      date: "2025-04-01",
+      amount: 1_000,
+      type: "income",
+      category: "Income A",
+    });
+    await createTransaction({
+      accountId: null,
+      date: "2025-04-02",
+      amount: 200,
+      type: "expense",
+      category: "Expense A",
+    });
+    await createTransaction({
+      accountId: null,
+      date: "2025-04-03",
+      amount: 30,
+      type: "expense",
+      category: "Excluded A",
+      isExcludedFromCalculation: true,
+    });
+    await createTransaction({
+      accountId: null,
+      date: "2025-04-04",
+      amount: 4,
+      type: "transfer",
+    });
+
+    expect(await getTotals(GROUP_NONE_ID)).toEqual({
+      oldestMonth: "2025-04",
+      availableFrom: "2025-04",
+      monthly: [1_000, 200],
+      fromSummaries: [1_000, 200],
+      yearly: [1_000, 200],
+      categories: ["expense:Expense A:200", "income:Income A:1000"],
+    });
+    expect(await listAmounts(GROUP_NONE_ID)).toEqual(["expense:200", "expense:30", "income:1000"]);
+  });
+
+  it("解約済み口座の通常明細を含め、口座間の振替は対の有無によらず数えない", async () => {
+    const registered = await createExternalAccount("Bank A");
+    const closed = await createClosedAccount("Bank B");
+    // normal transaction only
+    await createTransaction({
+      accountId: closed,
+      date: "2025-04-01",
+      amount: 1_000,
+      type: "expense",
+      category: "Expense A",
+    });
+    // transfers only
+    await createTransaction({
+      accountId: registered,
+      date: "2025-04-02",
+      amount: 200,
+      type: "transfer",
+      transferTargetAccountId: closed,
+    });
+    await createTransaction({
+      accountId: closed,
+      date: "2025-04-03",
+      amount: 30,
+      type: "transfer",
+      transferTargetAccountId: registered,
+    });
+    // a transfer mirrored by a normal transaction on the closed account
+    await createTransaction({
+      accountId: registered,
+      date: "2025-04-04",
+      amount: 4,
+      type: "transfer",
+      transferTargetAccountId: closed,
+    });
+    await createTransaction({
+      accountId: closed,
+      date: "2025-04-04",
+      amount: 4,
+      type: "income",
+      category: "Income A",
+    });
+
+    expect(await getTotals(GROUP_NONE_ID)).toMatchObject({
+      monthly: [4, 1_000],
+      fromSummaries: [4, 1_000],
+      yearly: [4, 1_000],
+      categories: ["expense:Expense A:1000", "income:Income A:4"],
+    });
+    expect(await listAmounts(GROUP_NONE_ID)).toEqual([
+      "expense:1000",
+      "income:4",
+      "transfer:200",
+      "transfer:30",
+      "transfer:4",
+    ]);
+  });
+
+  it("残高予測と口座別一覧は登録口座だけを対象にする", async () => {
+    const registered = await createExternalAccount("Bank A");
+    const closed = await createClosedAccount("Bank B");
+    await createTransaction({
+      accountId: registered,
+      date: "2025-04-01",
+      amount: 200,
+      type: "transfer",
+      transferTargetAccountId: closed,
+    });
+    await createTransaction({ accountId: closed, date: "2025-04-02", amount: 30, type: "expense" });
+    await createTransaction({ accountId: null, date: "2025-04-03", amount: 4, type: "expense" });
+
+    const forForecast = await getTransactions(
+      { groupId: GROUP_NONE_ID, includeTransferTargetAccounts: true },
+      db,
+    );
+    expect(forForecast.map(({ amount }) => amount)).toEqual([200]);
+    expect(await getTransactionsByAccountId(closed, GROUP_NONE_ID, db)).toEqual([]);
+  });
+
+  it("他のグループにはNULLの明細を含めず、解約済み口座への振替は収入のままにする", async () => {
+    const accountId = await createTestAccount("Bank A");
+    await createTransaction({
+      accountId: null,
+      date: "2025-04-01",
+      amount: 1_000,
+      type: "expense",
+      category: "Expense A",
+    });
+    await createTransaction({
+      accountId,
+      date: "2025-04-02",
+      amount: 200,
+      type: "transfer",
+      transferTargetAccountId: await createClosedAccount("Bank B"),
+    });
+
+    expect(await getTotals(TEST_GROUP_ID)).toMatchObject({
+      monthly: [200, 0],
+      yearly: [200, 0],
+      categories: ["income:収入:200"],
+    });
+    expect(await listAmounts(TEST_GROUP_ID)).toEqual(["income:200"]);
   });
 });

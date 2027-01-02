@@ -1,7 +1,9 @@
 import type { ImportedPaymentMapping } from "@mf-dashboard/db/repository/imported-payments";
+import type { ManualExpense } from "@mf-dashboard/db/repository/manual-expenses";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import { findNewExpenseRows } from "../expense-registration.js";
 import type { ImportedTransaction } from "./api.js";
+import { containsAccount, normalizeAccountName } from "./transfer.js";
 
 export interface ImportedPaymentGroup {
   key: string;
@@ -71,6 +73,42 @@ export function isMatchingImportedExpense(
     normalizeImportedDescription(item.description) ===
       normalizeImportedDescription(payment.description)
   );
+}
+
+/**
+ * Rows of manual expenses paid from another account, which must not be taken for source payments.
+ */
+export function findForeignManualExpenseIds(
+  expenses: readonly ManualExpense[],
+  items: readonly CashFlowItem[],
+  account: string,
+  claimedIds: ReadonlySet<string>,
+): Set<string> {
+  const foreign = expenses.filter(
+    (expense) => normalizeAccountName(expense.source) !== normalizeAccountName(account),
+  );
+  const ids = new Set(foreign.flatMap((expense) => expense.mfId ?? []));
+  for (const expense of foreign) {
+    const { previousMfIds } = expense;
+    // A send without a confirmed row may still have added one.
+    if (expense.mfId || !previousMfIds) continue;
+    const row = items.find(
+      (item) =>
+        !claimedIds.has(item.mfId) &&
+        !ids.has(item.mfId) &&
+        !previousMfIds.includes(item.mfId) &&
+        // A row of the imported account may be the payment that the import sent. An account name
+        // that reads as the manual source only contains the imported one.
+        !(
+          item.accountName &&
+          containsAccount(item.accountName, account) &&
+          normalizeAccountName(item.accountName) !== normalizeAccountName(expense.source)
+        ) &&
+        isMatchingImportedExpense(item, expense),
+    );
+    if (row) ids.add(row.mfId);
+  }
+  return ids;
 }
 
 export function planImportedRegistrations(

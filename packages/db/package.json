@@ -9,6 +9,7 @@
     "./repository/save-scraped-data": "./src/repositories/save-scraped-data.ts",
     "./repository/transactions": "./src/repositories/transactions.ts",
     "./repository/imported-payments": "./src/repositories/imported-payments.ts",
+    "./repository/manual-expenses": "./src/repositories/manual-expenses.ts",
     "./repository/group-cash-flow": "./src/repositories/group-cash-flow.ts",
     "./repository/summaries": "./src/repositories/summaries.ts",
     "./repository/accounts": "./src/repositories/accounts.ts",
