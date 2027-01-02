@@ -797,6 +797,22 @@ describe("runImportedPaymentImport", () => {
     expect(mocks.submitImportedPayment).not.toHaveBeenCalled();
   });
 
+  test("does not submit anything when a payment month cannot be reached", async () => {
+    mocks.fetchImportedTransactions.mockResolvedValue({
+      account: "Example Pay",
+      refreshError: null,
+      transactions: [payment(1, "2025-03-12"), payment(2, "2025-01-05")],
+    });
+    mocks.moveCashFlowPeriod.mockResolvedValue(null);
+
+    await expect(runImportedPaymentImport(page, "http://source.example")).rejects.toThrow(
+      "Could not map all source payments to available Money Forward accounting months.",
+    );
+
+    expect(mocks.submitImportedPayment).not.toHaveBeenCalled();
+    expect(databaseMappings).toEqual([]);
+  });
+
   test("includes an accounting period that starts before the January history boundary", async () => {
     mocks.fetchImportedTransactions.mockResolvedValue({
       account: "Example Pay",

@@ -11,18 +11,19 @@ import {
   type ImportedChargeCandidateRow,
 } from "@mf-dashboard/db/repository/transactions";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
-import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Page } from "playwright";
+import {
+  locateAccountingPeriods,
+  moveToAccountingPeriod,
+  openCurrentCashFlowPage,
+  readPeriodItems,
+  reloadAccountingMonth,
+  reloadAccountingMonthView,
+  withNoGroup,
+} from "../expense-registration.js";
 import { getHistoryMaxMonthsFromAnchor, getHistoryMonthFromAnchor } from "../history-months.js";
 import { info, warn } from "../logger.js";
-import {
-  type CashFlowPeriod,
-  ensureCurrentCashFlowView,
-  extractCashFlowFromPage,
-  moveCashFlowPeriod,
-  readDisplayedCashFlowPeriod,
-} from "../scrapers/cash-flow-history.js";
-import { createGroupScope, NO_GROUP_ID, switchGroup } from "../scrapers/group.js";
+import { type CashFlowPeriod, moveCashFlowPeriod } from "../scrapers/cash-flow-history.js";
 import { fetchImportedTransactions, type ImportedTransaction } from "./api.js";
 import {
   assertImportedAccountsAvailable,
@@ -47,7 +48,7 @@ import {
 } from "./transfer.js";
 
 interface PeriodPayments extends CashFlowPeriod {
-  payments: ImportedTransaction[];
+  entries: ImportedTransaction[];
   items: CashFlowItem[];
 }
 
@@ -63,95 +64,6 @@ export function getImportedHistoryRange(anchor = new Date()): { from: string; mo
   const months = getHistoryMaxMonthsFromAnchor(anchorMonth);
   const oldestMonth = getHistoryMonthFromAnchor(anchorMonth, months - 1);
   return { from: `${oldestMonth}-01`, months };
-}
-
-async function openCurrentCashFlowPage(page: Page): Promise<CashFlowPeriod> {
-  await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
-  await page.locator("#cf-detail-table").waitFor({ state: "visible", timeout: 10000 });
-  await ensureCurrentCashFlowView(page);
-  return readDisplayedCashFlowPeriod(page);
-}
-
-async function moveToAccountingPeriod(
-  page: Page,
-  target: Pick<CashFlowPeriod, "month" | "periodStart" | "periodEnd">,
-  currentPeriod?: CashFlowPeriod,
-): Promise<CashFlowPeriod> {
-  let activePeriod = currentPeriod ?? (await readDisplayedCashFlowPeriod(page));
-  let previousDirection: "previous" | "next" | null = null;
-  while (activePeriod.month !== target.month) {
-    const direction = activePeriod.periodStart > target.periodStart ? "previous" : "next";
-    if (previousDirection !== null && direction !== previousDirection) {
-      throw new Error(`Could not open Money Forward accounting month ${target.month}.`);
-    }
-    const nextPeriod = await moveCashFlowPeriod(page, direction);
-    if (!nextPeriod) {
-      throw new Error(`Could not open Money Forward accounting month ${target.month}.`);
-    }
-    previousDirection = direction;
-    activePeriod = nextPeriod;
-  }
-
-  if (
-    activePeriod.periodStart !== target.periodStart ||
-    activePeriod.periodEnd !== target.periodEnd
-  ) {
-    throw new Error(
-      `Money Forward accounting month ${target.month} changed during transaction import.`,
-    );
-  }
-  return activePeriod;
-}
-
-async function readPeriodItems(page: Page, period: CashFlowPeriod): Promise<CashFlowItem[]> {
-  const summary = await extractCashFlowFromPage(page, period);
-  if (summary.month !== period.month) {
-    throw new Error("Cash flow month changed while reading source payment history.");
-  }
-  return summary.items;
-}
-
-async function reloadAccountingMonthView(page: Page, period: CashFlowPeriod): Promise<void> {
-  const currentPeriod = await openCurrentCashFlowPage(page);
-  await moveToAccountingPeriod(page, period, currentPeriod);
-}
-
-async function reloadAccountingMonth(page: Page, period: CashFlowPeriod): Promise<CashFlowItem[]> {
-  await reloadAccountingMonthView(page, period);
-  return readPeriodItems(page, period);
-}
-
-async function locatePaymentPeriods(
-  page: Page,
-  payments: readonly ImportedTransaction[],
-  historyRange: Pick<ReturnType<typeof getImportedHistoryRange>, "from">,
-): Promise<Map<string, PeriodPayments>> {
-  let period = await openCurrentCashFlowPage(page);
-  const periods = new Map<string, PeriodPayments>();
-  const unmatchedDates = new Set(payments.map((payment) => payment.date));
-
-  while (period.periodEnd >= historyRange.from) {
-    const periodPayments = payments.filter(
-      (payment) => payment.date >= period.periodStart && payment.date <= period.periodEnd,
-    );
-    if (periodPayments.length > 0) {
-      const items = await readPeriodItems(page, period);
-      periods.set(period.month, { ...period, payments: periodPayments, items });
-      for (const payment of periodPayments) unmatchedDates.delete(payment.date);
-    }
-
-    if (unmatchedDates.size === 0) break;
-    const previous = await moveCashFlowPeriod(page, "previous");
-    if (!previous) break;
-    period = previous;
-  }
-
-  if (unmatchedDates.size > 0) {
-    throw new Error(
-      "Could not map all source payments to available Money Forward accounting months.",
-    );
-  }
-  return periods;
 }
 
 async function delayBetweenPayments(): Promise<void> {
@@ -170,7 +82,7 @@ function buildPeriodPlans(
   confirmedMoneyForwardIds: ReadonlySet<string>,
 ): PeriodPlan[] {
   return periods.map((period) => {
-    const awaitingConfirmationInPeriod = period.payments.filter((payment) =>
+    const awaitingConfirmationInPeriod = period.entries.filter((payment) =>
       awaitingConfirmationIds.has(payment.id),
     );
     const recoveryPlan = planImportedRegistrations(
@@ -182,7 +94,7 @@ function buildPeriodPlans(
       ...confirmedMoneyForwardIds,
       ...recoveryPlan.mappings.map((mapping) => mapping.moneyForwardTransactionId),
     ]);
-    const newInPeriod = period.payments.filter(
+    const newInPeriod = period.entries.filter(
       (payment) => !awaitingConfirmationIds.has(payment.id),
     );
 
@@ -226,35 +138,6 @@ async function submitAndConfirmPayment(
   return refreshedItems;
 }
 
-async function withNoGroup<T>(page: Page, operation: string, run: () => Promise<T>): Promise<T> {
-  const groupScope = await createGroupScope(page);
-  if (!groupScope.originalGroup) {
-    throw new Error("Could not read the original Money Forward group selection.");
-  }
-
-  let result: T;
-  try {
-    await switchGroup(page, NO_GROUP_ID);
-    result = await run();
-  } catch (error) {
-    try {
-      await groupScope[Symbol.asyncDispose]();
-    } catch {
-      warn(
-        `Could not restore the original Money Forward group selection after ${operation} failed.`,
-      );
-    }
-    throw error;
-  }
-
-  try {
-    await groupScope[Symbol.asyncDispose]();
-  } catch {
-    throw new Error("Could not restore the original Money Forward group selection.");
-  }
-  return result;
-}
-
 async function importIntoMoneyForward(
   page: Page,
   transactions: readonly ImportedTransaction[],
@@ -292,12 +175,21 @@ async function importIntoMoneyForward(
 
   info(`Reconciling ${paymentsToInspect.length} source payment(s).`);
   await withNoGroup(page, "transaction import", async () => {
-    const periodPayments = await locatePaymentPeriods(page, paymentsToInspect, historyRange);
+    const periodPayments = await locateAccountingPeriods(
+      page,
+      paymentsToInspect,
+      historyRange.from,
+    );
+    if (!periodPayments) {
+      throw new Error(
+        "Could not map all source payments to available Money Forward accounting months.",
+      );
+    }
     const awaitingConfirmationIds = new Set(
       awaitingConfirmationPayments.map((payment) => payment.id),
     );
     const periodPlans = buildPeriodPlans(
-      [...periodPayments.values()],
+      periodPayments,
       awaitingConfirmationIds,
       confirmedMoneyForwardIds,
     );
