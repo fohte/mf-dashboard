@@ -97,8 +97,13 @@ export function findForeignManualExpenseIds(
         !claimedIds.has(item.mfId) &&
         !ids.has(item.mfId) &&
         !previousMfIds.includes(item.mfId) &&
-        // A row of the imported account may be the payment that the import sent.
-        !(item.accountName && containsAccount(item.accountName, account)) &&
+        // A row of the imported account may be the payment that the import sent. An account name
+        // that reads as the manual source only contains the imported one.
+        !(
+          item.accountName &&
+          containsAccount(item.accountName, account) &&
+          normalizeAccountName(item.accountName) !== normalizeAccountName(expense.source)
+        ) &&
         isMatchingImportedExpense(item, expense),
     );
     if (row) ids.add(row.mfId);
