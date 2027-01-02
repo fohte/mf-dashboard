@@ -1,6 +1,6 @@
-import { getTransactions, getTransactionsByMonth } from "@mf-dashboard/db";
+import { getTransactions, getTransactionsByMonth, getTransactionYears } from "@mf-dashboard/db";
 import type { Meta, StoryObj } from "@storybook/nextjs-vite";
-import { mocked } from "storybook/test";
+import { expect, mocked } from "storybook/test";
 import { DateFilterProvider } from "../date-filter-context";
 import { TransactionTable } from "./transaction-table";
 
@@ -8,6 +8,9 @@ const meta = {
   title: "Info/TransactionTable",
   component: TransactionTable,
   tags: ["autodocs"],
+  parameters: {
+    nextjs: { appDirectory: true },
+  },
   decorators: [
     (Story) => (
       <DateFilterProvider>
@@ -82,7 +85,23 @@ export const Default: Story = {
     showYearSelector: true,
   },
   beforeEach() {
-    mocked(getTransactions).mockResolvedValue(allTransactions);
+    mocked(getTransactionYears).mockResolvedValue(["2025", "2024"]);
+    mocked(getTransactions).mockResolvedValue(allTransactions.filter((t) => t.date >= "2025"));
+  },
+};
+
+export const InvalidYearShowsLatest: Story = {
+  args: {
+    showYearSelector: true,
+    year: "1900",
+  },
+  beforeEach: Default.beforeEach,
+  async play() {
+    await expect(mocked(getTransactions)).toHaveBeenCalledWith({
+      groupId: undefined,
+      startDate: "2025-01-01",
+      endDate: "2025-12-31",
+    });
   },
 };
 

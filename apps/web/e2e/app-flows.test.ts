@@ -204,6 +204,19 @@ test.describe("App flows", () => {
     await expectHeading(page, "収支 - 2025年11月");
   });
 
+  test("keeps the tab and group when switching the transaction year", async ({ page }) => {
+    await page.goto("/demo_group_002/cf?tab=transactions");
+    await expectHeading(page, "収支");
+
+    const yearSelector = page.getByRole("combobox", { name: "年を選択" });
+    await yearSelector.click();
+    await page.getByRole("option", { name: "2025年" }).click();
+
+    await expectLocation(page, "/demo_group_002/cf", "?tab=transactions&year=2025");
+    await expect(yearSelector).toContainText("2025年");
+    await expect(page.getByPlaceholder("検索...")).toBeVisible();
+  });
+
   test("disables monthly navigation at the available date boundaries", async ({ page }) => {
     await page.goto("/cf/2025-02");
     await expectHeading(page, "収支 - 2025年2月");

@@ -1,5 +1,5 @@
-import { getMonthlySummaries } from "@mf-dashboard/db";
 import { TrendingUp } from "lucide-react";
+import { getAllMonthlySummaries } from "../../lib/monthly-summaries";
 import { EmptyState } from "../ui/empty-state";
 import { MonthlyIncomeExpenseChartClient } from "./monthly-income-expense-chart.client";
 
@@ -8,7 +8,7 @@ interface MonthlyIncomeExpenseChartProps {
 }
 
 export async function MonthlyIncomeExpenseChart({ groupId }: MonthlyIncomeExpenseChartProps) {
-  const data = await getMonthlySummaries({ limit: 12, groupId });
+  const data = (await getAllMonthlySummaries(groupId)).slice(0, 12);
 
   if (data.length === 0) {
     return <EmptyState icon={TrendingUp} title="月別収支推移" />;
