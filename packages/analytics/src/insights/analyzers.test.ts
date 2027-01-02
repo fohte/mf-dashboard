@@ -154,9 +154,12 @@ describe("analyzeMoMTrend", () => {
   });
 });
 
+const compare = (data: CategoryTotal[], latestMonth: string) =>
+  analyzeSpendingComparison(data, latestMonth, [...new Set(data.map((d) => d.month))]);
+
 describe("analyzeSpendingComparison", () => {
   it("should return empty result for empty input", () => {
-    const result = analyzeSpendingComparison([], "2025-04");
+    const result = compare([], "2025-04");
     expect(result.categories).toHaveLength(0);
     expect(result.newCategories).toHaveLength(0);
   });
@@ -168,7 +171,7 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-03", category: "食費", type: "expense", totalAmount: 50000 },
       { month: "2025-04", category: "食費", type: "expense", totalAmount: 70000 },
     ];
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
 
     const food = result.categories.find((c) => c.category === "食費")!;
     expect(food.currentAmount).toBe(70000);
@@ -184,7 +187,7 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-03", category: "食費", type: "expense", totalAmount: 30000 },
       { month: "2025-04", category: "食費", type: "expense", totalAmount: 100000 },
     ];
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
     const food = result.categories.find((c) => c.category === "食費")!;
     // All previous values are identical (std=0), current is different → elevated
     expect(food.severity).toBe("elevated");
@@ -197,7 +200,7 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-03", category: "食費", type: "expense", totalAmount: 60000 },
       { month: "2025-04", category: "食費", type: "expense", totalAmount: 150000 },
     ];
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
     const food = result.categories.find((c) => c.category === "食費")!;
     // mean=50000, std≈8165, z-score ≈ (150000-50000)/8165 ≈ 12.2 → anomalous
     expect(food.severity).toBe("anomalous");
@@ -207,7 +210,7 @@ describe("analyzeSpendingComparison", () => {
     const data: CategoryTotal[] = [
       { month: "2025-04", category: "新カテゴリ", type: "expense", totalAmount: 10000 },
     ];
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
     expect(result.newCategories).toContain("新カテゴリ");
   });
 
@@ -218,7 +221,7 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-03", category: "医療費", type: "expense", totalAmount: 10000 },
     ];
 
-    const result = analyzeSpendingComparison(data, "2025-03");
+    const result = compare(data, "2025-03");
 
     expect(result.newCategories).toContain("医療費");
   });
@@ -232,10 +235,25 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-04", category: "医療費", type: "expense", totalAmount: 10000 },
     ];
 
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
 
     expect(result.newCategories).toContain("医療費");
     expect(result.topIncreasing.map((c) => c.category)).not.toContain("医療費");
+  });
+
+  it("counts a fetched month without expenses as 0", () => {
+    const data: CategoryTotal[] = [
+      { month: "2024-12", category: "食費", type: "expense", totalAmount: 30000 },
+      { month: "2025-01", category: "食費", type: "expense", totalAmount: 30000 },
+      { month: "2025-02", category: "食費", type: "expense", totalAmount: 60000 },
+      { month: "2025-04", category: "食費", type: "expense", totalAmount: 45000 },
+    ];
+    const months = ["2025-04", "2025-03", "2025-02", "2025-01", "2024-12"];
+
+    const result = analyzeSpendingComparison(data, "2025-04", months);
+
+    expect(result.totalPreviousMonthExpense).toBe(0);
+    expect(result.categories[0].threeMonthAvg).toBe(30000);
   });
 
   it("should filter out income entries", () => {
@@ -243,7 +261,7 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-01", category: "給与", type: "income", totalAmount: 300000 },
       { month: "2025-04", category: "給与", type: "income", totalAmount: 300000 },
     ];
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
     expect(result.categories).toHaveLength(0);
   });
 
@@ -254,7 +272,7 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-03", category: "交通費", type: "expense", totalAmount: 10000 },
       { month: "2025-04", category: "交通費", type: "expense", totalAmount: 15000 },
     ];
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
     expect(result.totalCurrentExpense).toBe(75000);
     expect(result.totalPreviousMonthExpense).toBe(60000);
     expect(result.totalChangeRate).toBe(25);
@@ -271,7 +289,7 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-03", category: "交通費", type: "expense", totalAmount: 30000 },
       { month: "2025-04", category: "交通費", type: "expense", totalAmount: 10000 },
     ];
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
     expect(result.topIncreasing.length).toBeGreaterThanOrEqual(1);
     expect(result.topIncreasing[0].category).toBe("食費");
     expect(result.topDecreasing.length).toBeGreaterThanOrEqual(1);
@@ -289,7 +307,7 @@ describe("analyzeSpendingComparison", () => {
       { month: "2025-03", category: "交通費", type: "expense", totalAmount: 15000 },
       { month: "2025-04", category: "交通費", type: "expense", totalAmount: 80000 },
     ];
-    const result = analyzeSpendingComparison(data, "2025-04");
+    const result = compare(data, "2025-04");
     // 交通費 has much higher deviation, should appear before 食費
     expect(result.categories[0].category).toBe("交通費");
   });

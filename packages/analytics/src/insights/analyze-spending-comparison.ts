@@ -16,6 +16,7 @@ function sumExpensesForMonth(expenses: CategoryTotal[], month: string): number {
 export function analyzeSpendingComparison(
   monthlyCategoryTotals: CategoryTotal[],
   latestMonth: string,
+  months: string[],
 ): SpendingComparisonResult {
   const expenses = monthlyCategoryTotals.filter((t) => t.type === "expense");
 
@@ -40,7 +41,8 @@ export function analyzeSpendingComparison(
     byCategory.set(expense.category, monthData);
   }
 
-  const allMonths = [...new Set(expenses.map((e) => e.month))].sort();
+  // Taken from the caller so that a month without any expense still counts as 0.
+  const allMonths = [...months].sort();
   const previousMonths = allMonths.filter((m) => m < latestMonth);
   const previousMonth =
     previousMonths.length > 0 ? previousMonths[previousMonths.length - 1] : null;

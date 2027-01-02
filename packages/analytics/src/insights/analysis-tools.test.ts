@@ -154,7 +154,10 @@ describe("createAnalysisTools", () => {
     ] as any);
     const tools = createAnalysisTools(mockDb, groupId);
     await tools.analyzeSpendingComparison.execute!({}, execOpts);
-    expect(analyzeSpendingComparison).toHaveBeenCalledWith(expect.anything(), "2025-02");
+    expect(analyzeSpendingComparison).toHaveBeenCalledWith(expect.anything(), "2025-02", [
+      "2025-02",
+      "2025-01",
+    ]);
   });
 });
 

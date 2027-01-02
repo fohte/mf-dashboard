@@ -44,7 +44,7 @@ export function createAnalysisTools(db: Db, groupId: string) {
           months.map((m) => getMonthlyCategoryTotals(m, groupId, db)),
         );
         const flatTotals = allCategoryTotals.flat();
-        return analyzeSpendingComparison(flatTotals, latestMonth);
+        return analyzeSpendingComparison(flatTotals, latestMonth, months);
       },
     }),
     analyzePortfolioRisk: tool({
