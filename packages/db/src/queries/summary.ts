@@ -5,10 +5,10 @@ import { classifyMonthCoverage, type MonthCoverage } from "../shared/cash-flow-c
 import {
   buildUncoveredGroupCashFlowDateCondition,
   getGroupCashFlowPeriodRanges,
-  getGroupCashFlowViewDatePrefixes,
   getGroupCashFlowViewTransactions,
   mergePeriods,
   type GroupCashFlowPeriodRange,
+  getCashFlowDatePrefixes,
 } from "../shared/group-cash-flow-view";
 import {
   buildAccountCondition,
@@ -414,22 +414,12 @@ async function getFetchedPeriods(db: Db, groupId: string) {
 /** Months with a transaction that the selected view lists or aggregates. */
 async function getTransactionMonths(db: Db, groupId: string): Promise<Set<string>> {
   const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
-  const periods = await getGroupCashFlowPeriodRanges(db, groupId);
-  const uncovered = await db
-    .selectDistinct({ month: sql<string>`substr(${schema.transactions.date}, 1, 7)` })
-    .from(schema.transactions)
-    .where(
-      and(
-        or(
-          buildGroupAccountCondition(accountIds, groupId),
-          buildOutsideTransferCondition(accountIds),
-        ),
-        buildUncoveredGroupCashFlowDateCondition(periods),
-      ),
-    )
-    .all();
-  const saved = periods.length === 0 ? [] : await getGroupCashFlowViewDatePrefixes(db, groupId, 7);
-  return new Set([...uncovered.map(({ month }) => month), ...saved.map(({ prefix }) => prefix)]);
+  return getCashFlowDatePrefixes(
+    db,
+    groupId,
+    7,
+    or(buildGroupAccountCondition(accountIds, groupId), buildOutsideTransferCondition(accountIds)),
+  );
 }
 
 async function getCoverageClassifier(db: Db, groupId: string) {

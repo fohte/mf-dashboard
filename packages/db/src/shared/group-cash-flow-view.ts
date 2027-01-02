@@ -84,19 +84,36 @@ function buildViewPeriodJoinCondition(groupId: string, hasDateRange = false) {
   );
 }
 
-/** Distinct years (length 4) or months (length 7) of the transactions in the saved views. */
-export async function getGroupCashFlowViewDatePrefixes(db: Db, groupId: string, length: 4 | 7) {
-  return db
-    .selectDistinct({
-      prefix: sql<string>`substr(${schema.transactions.date}, 1, ${sql.raw(String(length))})`,
-    })
+/**
+ * Distinct years (length 4) or months (length 7) that have a transaction in the group's cash flow:
+ * saved views on the dates they cover, and transactions matching `uncoveredRows` elsewhere.
+ */
+export async function getCashFlowDatePrefixes(
+  db: Db,
+  groupId: string,
+  length: 4 | 7,
+  uncoveredRows: SQL | undefined,
+): Promise<Set<string>> {
+  const prefix = sql<string>`substr(${schema.transactions.date}, 1, ${sql.raw(String(length))})`;
+  const periods = await getGroupCashFlowPeriodRanges(db, groupId);
+  const uncovered = await db
+    .selectDistinct({ prefix })
     .from(schema.transactions)
-    .innerJoin(
-      schema.groupCashFlowItems,
-      eq(schema.groupCashFlowItems.mfId, schema.transactions.mfId),
-    )
-    .innerJoin(schema.groupCashFlowPeriods, buildViewPeriodJoinCondition(groupId))
+    .where(and(uncoveredRows, buildUncoveredGroupCashFlowDateCondition(periods)))
     .all();
+  const saved =
+    periods.length === 0
+      ? []
+      : await db
+          .selectDistinct({ prefix })
+          .from(schema.transactions)
+          .innerJoin(
+            schema.groupCashFlowItems,
+            eq(schema.groupCashFlowItems.mfId, schema.transactions.mfId),
+          )
+          .innerJoin(schema.groupCashFlowPeriods, buildViewPeriodJoinCondition(groupId))
+          .all();
+  return new Set([...uncovered, ...saved].map((row) => row.prefix));
 }
 
 export async function getGroupCashFlowViewTransactions(

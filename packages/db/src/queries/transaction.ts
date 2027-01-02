@@ -4,7 +4,7 @@ import {
   buildUncoveredGroupCashFlowDateCondition,
   getGroupCashFlowPeriodRanges,
   getGroupCashFlowViewTransactions,
-  getGroupCashFlowViewDatePrefixes,
+  getCashFlowDatePrefixes,
 } from "../shared/group-cash-flow-view";
 import {
   buildGroupAccountCondition,
@@ -206,24 +206,12 @@ export async function getTransactionYears(groupIdParam?: string, db: Db = getDb(
   if (!groupId) return [];
 
   const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
-  const periods = await getGroupCashFlowPeriodRanges(db, groupId);
-  const uncoveredYears = await db
-    .selectDistinct({ year: sql<string>`substr(${schema.transactions.date}, 1, 4)` })
-    .from(schema.transactions)
-    .where(
-      and(
-        buildGroupAccountCondition(accountIds, groupId),
-        buildUncoveredGroupCashFlowDateCondition(periods),
-      ),
-    )
-    .all();
-  const savedViewYears =
-    periods.length === 0 ? [] : await getGroupCashFlowViewDatePrefixes(db, groupId, 4);
+  const years = await getCashFlowDatePrefixes(
+    db,
+    groupId,
+    4,
+    buildGroupAccountCondition(accountIds, groupId),
+  );
 
-  return [
-    ...new Set([
-      ...uncoveredYears.map(({ year }) => year),
-      ...savedViewYears.map(({ prefix }) => prefix),
-    ]),
-  ].sort((a, b) => b.localeCompare(a));
+  return [...years].sort((a, b) => b.localeCompare(a));
 }
