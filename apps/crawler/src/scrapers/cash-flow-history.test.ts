@@ -36,7 +36,13 @@ describe("openCashFlowPage", () => {
       locator: (selector: string) => {
         if (selector === ".fc-header-title h2") return monthHeader;
         // A month without transactions: no CSV link, and the table never becomes visible.
-        if (selector === "#cf-detail-table") return { waitFor: async () => undefined };
+        if (selector === "#cf-detail-table") {
+          return {
+            waitFor: async ({ state }: { state: string }) => {
+              if (state === "visible") throw new Error("Timeout");
+            },
+          };
+        }
         return { first: () => ({ count: async () => 0 }) };
       },
     } as unknown as Page;

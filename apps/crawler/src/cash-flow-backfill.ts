@@ -31,8 +31,8 @@ import {
 } from "./scrapers/cash-flow-history.js";
 import { NO_GROUP_ID, switchGroup } from "./scrapers/group.js";
 
-// shortcut: three targets in a row that always fail keep the remaining older ones from being tried;
-// order the months by past failures if that happens.
+// The run stops at this many failed targets in a row, so older targets behind ones that always fail
+// are never tried.
 const MAX_CONSECUTIVE_FAILURES = 3;
 
 /** Returns the months to fetch, newest first. The two newest months belong to the daily update. */
