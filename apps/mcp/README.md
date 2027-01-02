@@ -74,7 +74,21 @@ codex mcp add moneyforward --url http://localhost:3000/mcp
 | `CRAWLER_URL`       | MCP サーバー           | crawler の常駐サーバー (`pnpm --filter @mf-dashboard/crawler serve`) の URL |
 | `EXPENSE_API_TOKEN` | MCP サーバーと crawler | 両者で同じ値。`REFRESH_TOKEN` とは別の値にする                              |
 
-`getExpenseOptions` は、Money Forward ME の登録フォームにある支出元と、支出の大・中カテゴリを名前で返す読み取りツール。DB のグループには依存せず、crawler が Money Forward ME にログインして取得する。
+ローカルでは、[セットアップ](../../docs/setup.md)の認証情報を設定したうえで、次のように起動する。
+
+```bash
+# crawler
+EXPENSE_API_TOKEN=<token> pnpm --filter @mf-dashboard/crawler serve
+
+# MCP サーバー
+codex mcp add moneyforward \
+  --env DB_PATH=/absolute/path/to/mf-dashboard/data/moneyforward.db \
+  --env CRAWLER_URL=http://127.0.0.1:8766 \
+  --env EXPENSE_API_TOKEN=<token> \
+  -- node /absolute/path/to/mf-dashboard/apps/mcp/dist/index.cjs
+```
+
+`getExpenseOptions` は、Money Forward ME の登録フォームにある支出元と、支出の大・中カテゴリを名前で返す読み取りツール。DB のグループには依存せず、crawler が Money Forward ME にログインして取得する。取得中は選択中のグループを「グループ選択なし」に切り替え、終わったら元に戻す。
 
 - 取得した一覧は、取得時刻 `fetchedAt` とともに crawler の状態ファイルと同じディレクトリの `expense-options.json` に保存し、10 分間は保存した一覧を返す
 - crawler の実行中は、10 分を過ぎていても保存した一覧を返す。保存した一覧がなければ実行中と返す
