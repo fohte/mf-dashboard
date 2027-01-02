@@ -260,7 +260,12 @@ async function syncMonth(
     ),
   );
   const groupCashFlowPeriods: ReturnType<typeof toGroupCashFlowPeriod>[] = [];
-  for (const { id } of await getAllGroups(page)) {
+  const groups = await getAllGroups(page);
+  // Saving the month drops every group period, so an unreadable group list must not reach it.
+  if (groups.length === 0 && [...savedGroupIds].some((id) => !isNoGroup(id))) {
+    throw new Error("The group list could not be read.");
+  }
+  for (const { id } of groups) {
     // A group that the crawler has not saved yet cannot own a period.
     if (isNoGroup(id) || !savedGroupIds.has(id)) continue;
     await switchGroup(page, id);
