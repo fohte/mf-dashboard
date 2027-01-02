@@ -184,7 +184,6 @@ export async function clickRefreshButton(
     await navigateToAccountsPage(page);
   }
 
-  // Stalled or timed out: get list of accounts still updating
   const { incompleteAccounts, remainingCount } = await getRefreshStatus(page);
 
   const reason = stalled
