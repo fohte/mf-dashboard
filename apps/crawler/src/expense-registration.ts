@@ -1,5 +1,4 @@
 import type { CashFlowItem } from "@mf-dashboard/db/types";
-import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Page } from "playwright";
 import { warn } from "./logger.js";
 import {
@@ -7,6 +6,7 @@ import {
   ensureCurrentCashFlowView,
   extractCashFlowFromPage,
   moveCashFlowPeriod,
+  openCashFlowPage,
   readDisplayedCashFlowPeriod,
 } from "./scrapers/cash-flow-history.js";
 import { createGroupScope, NO_GROUP_ID, switchGroup } from "./scrapers/group.js";
@@ -51,8 +51,7 @@ export async function withNoGroup<T>(
 }
 
 export async function openCurrentCashFlowPage(page: Page): Promise<CashFlowPeriod> {
-  await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
-  await page.locator("#cf-detail-table").waitFor({ state: "visible", timeout: 10000 });
+  await openCashFlowPage(page);
   await ensureCurrentCashFlowView(page);
   return readDisplayedCashFlowPeriod(page);
 }

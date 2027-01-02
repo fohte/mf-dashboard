@@ -1,4 +1,9 @@
-import { getJstDateParts, getJstTodayIsoDate } from "@mf-dashboard/date-utils";
+import {
+  formatYearMonthKey,
+  getJstDateParts,
+  getJstTodayIsoDate,
+  parseYearMonthKey,
+} from "@mf-dashboard/date-utils";
 import type { CashFlowSummary, CashFlowItem } from "@mf-dashboard/db/types";
 import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Locator, Page } from "playwright";
@@ -23,6 +28,7 @@ export const SUMMARY_COLUMNS = { INCOME: 0, EXPENSE: 2, BALANCE: 4 } as const;
 
 const TEXT_TIMEOUT = 1000;
 const SUMMARY_TIMEOUT = 3000;
+const SELECTABLE_MONTH = ".js-fc-year-month-dropdown-item";
 const CASH_FLOW_AJAX_STATE = "__mfDashboardCashFlowAjax";
 const CASH_FLOW_AMOUNT_PATTERN =
   /^(?:(?:[+\-−▲][¥$]?)|(?:[¥$][+\-−▲]?))?(?:\d{1,3}(?:,\d{3})+|\d+)(?:円)?$/;
@@ -141,16 +147,7 @@ export async function ensureCurrentCashFlowView(
   }
 
   debug("Clicking today button to navigate to the current accounting period");
-  await waitForCashFlowFetchApplied(page, async () => {
-    const [fetchResponse] = await Promise.all([
-      page.waitForResponse(
-        (response) => response.url().includes("/cf/fetch") && response.status() === 200,
-      ),
-      todayButton.click(),
-    ]);
-    const responseFailure = await fetchResponse.finished();
-    if (responseFailure) throw responseFailure;
-  });
+  await navigateCashFlow(page, () => todayButton.click());
 
   displayedState = await readDisplayedCashFlowState(page);
   if (!displayedState || !isCurrentAccountingPeriod(displayedState)) {
@@ -206,6 +203,19 @@ export async function waitForCashFlowFetchApplied(
   }
 }
 
+async function navigateCashFlow(page: Page, trigger: () => Promise<unknown>): Promise<void> {
+  await waitForCashFlowFetchApplied(page, async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (candidate) => candidate.url().includes("/cf/fetch") && candidate.status() === 200,
+      ),
+      trigger(),
+    ]);
+    const failure = await response.finished();
+    if (failure) throw failure;
+  });
+}
+
 export async function moveCashFlowPeriod(
   page: Page,
   direction: "previous" | "next",
@@ -217,19 +227,57 @@ export async function moveCashFlowPeriod(
       : "button.fc-button-next, span.fc-button-next";
   const button = page.locator(buttonSelector).first();
 
-  await waitForCashFlowFetchApplied(page, async () => {
-    const [response] = await Promise.all([
-      page.waitForResponse(
-        (candidate) => candidate.url().includes("/cf/fetch") && candidate.status() === 200,
-      ),
-      button.click(),
-    ]);
-    const failure = await response.finished();
-    if (failure) throw failure;
-  });
+  await navigateCashFlow(page, () => button.click());
 
   const nextPeriod = await readDisplayedCashFlowPeriod(page);
   return nextPeriod.month === currentPeriod.month ? null : nextPeriod;
+}
+
+export async function openCashFlowPage(page: Page): Promise<void> {
+  await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
+  // Not "visible": the view may still be on a month without transactions.
+  await page.locator("#cf-detail-table").waitFor({ state: "attached", timeout: 10000 });
+  // The month header is rendered by the page script, so it can lag behind the table.
+  await page
+    .locator(".fc-header-title h2")
+    .filter({ hasText: /\d{4}/ })
+    .first()
+    .waitFor({ state: "attached", timeout: 10000 });
+}
+
+/** The oldest month of the year-month dropdown, which also lists future months. */
+export async function readOldestSelectableMonth(page: Page): Promise<string> {
+  const items = page.locator(SELECTABLE_MONTH);
+  await items.first().waitFor({ state: "attached", timeout: 10000 });
+  const months = await items.evaluateAll((elements) =>
+    elements.map((element) => ({
+      year: Number(element.getAttribute("data-year")),
+      month: Number(element.getAttribute("data-month")),
+    })),
+  );
+  const [oldest] = months.map((parts) => formatYearMonthKey(parts)).sort();
+  if (!oldest) throw new Error("Could not read the selectable cash flow months");
+  return oldest;
+}
+
+export async function selectCashFlowMonth(page: Page, month: string): Promise<CashFlowPeriod> {
+  if ((await readDisplayedCashFlowPeriod(page)).month !== month) {
+    const target = parseYearMonthKey(month);
+    const item = page.locator(
+      `${SELECTABLE_MONTH}[data-year="${target.year}"][data-month="${target.month}"]`,
+    );
+    await page.locator(".fc-button-selectMonth").first().click();
+    // The item stays in a hidden container, so a pointer click cannot reach it.
+    await navigateCashFlow(page, () =>
+      item.evaluate((element) => (element as HTMLElement).click()),
+    );
+  }
+
+  const period = await readDisplayedCashFlowPeriod(page);
+  if (period.month !== month) {
+    throw new Error(`Cash flow showed ${period.month} instead of ${month}`);
+  }
+  return period;
 }
 
 async function getText(locator: Locator, timeout = TEXT_TIMEOUT): Promise<string> {
@@ -598,9 +646,7 @@ export async function scrapeCashFlowHistory(
 ): Promise<CashFlowHistoryResult[]> {
   log(`Scraping cash flow history for ${monthsToScrape} months...`);
 
-  await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
-  // テーブルが表示されるまで待機
-  await page.locator("#cf-detail-table").waitFor({ state: "visible", timeout: 10000 });
+  await openCashFlowPage(page);
   await ensureCurrentCashFlowView(page);
 
   const results: CashFlowHistoryResult[] = [];

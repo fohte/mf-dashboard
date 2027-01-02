@@ -6,19 +6,23 @@ import { describe, test, expect, beforeAll, beforeEach, afterAll } from "vitest"
 import * as schema from "../schema/schema";
 import { closeTestDb, createTestDb, resetTestDb } from "../test-helpers";
 import type { CashFlowItem, GroupCashFlowPeriodReplacement, ScrapedData } from "../types";
-import { hasGroupCashFlowPeriod } from "./group-cash-flow";
 import {
   normalizePortfolioCategories,
   saveGroupOnlyData,
   saveScrapedData,
   saveScrapedDataBatch,
 } from "./save-scraped-data";
-import { registerCashFlowRefetchMonth } from "./transactions";
+import { getCashFlowFetchState, registerCashFlowRefetchMonth } from "./transactions";
 
 type Db = Awaited<ReturnType<typeof createTestDb>>;
 
 let db: Db;
 let temporaryDirectory: string;
+
+async function savedGroupPeriods(): Promise<string[]> {
+  const { groupPeriods } = await getCashFlowFetchState(db);
+  return groupPeriods.map(({ groupId, month }) => `${groupId}/${month}`);
+}
 
 beforeAll(async () => {
   temporaryDirectory = mkdtempSync(join(tmpdir(), "mf-dashboard-save-scraped-data-"));
@@ -857,8 +861,8 @@ describe("saveScrapedData", () => {
       }),
     );
     expect(periods).toHaveLength(2);
-    expect(await hasGroupCashFlowPeriod(db, "group-a", "2026-06")).toBe(true);
-    expect(await hasGroupCashFlowPeriod(db, "group-a", "2026-05")).toBe(false);
+    expect(await savedGroupPeriods()).toContain("group-a/2026-06");
+    expect(await savedGroupPeriods()).not.toContain("group-a/2026-05");
     expect(items).toEqual([
       expect.objectContaining({
         mfId: "transaction-a",
@@ -935,7 +939,7 @@ describe("saveScrapedData", () => {
 
     await expect(db.select().from(schema.groupCashFlowPeriods).all()).resolves.toHaveLength(1);
     await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([]);
-    await expect(hasGroupCashFlowPeriod(db, "group-a", "2026-07")).resolves.toBe(true);
+    await expect(savedGroupPeriods()).resolves.toContain("group-a/2026-07");
   });
 
   test("raw month replacementで再取得しないgroup periodを未取得へ戻す", async () => {
@@ -971,7 +975,7 @@ describe("saveScrapedData", () => {
       ],
     });
 
-    await expect(hasGroupCashFlowPeriod(db, "group-a", "2026-07")).resolves.toBe(false);
+    await expect(savedGroupPeriods()).resolves.not.toContain("group-a/2026-07");
     await expect(db.select().from(schema.groupCashFlowPeriods).all()).resolves.toEqual([]);
     await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([]);
     await expect(db.select().from(schema.cashFlowRefetchMonths).all()).resolves.toEqual([]);
@@ -1067,7 +1071,7 @@ describe("saveScrapedData", () => {
       }),
     ).rejects.toThrow("Duplicate group cash flow item ID");
 
-    await expect(hasGroupCashFlowPeriod(db, "group-a", "2026-07")).resolves.toBe(true);
+    await expect(savedGroupPeriods()).resolves.toContain("group-a/2026-07");
     await expect(db.select().from(schema.groupCashFlowItems).all()).resolves.toEqual([
       expect.objectContaining({ mfId: "transaction-a", category: "Category A" }),
     ]);

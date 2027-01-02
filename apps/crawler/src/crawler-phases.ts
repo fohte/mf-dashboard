@@ -1,15 +1,9 @@
-import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { analyzeFinancialData } from "@mf-dashboard/analytics";
 import { initDb, type Db } from "@mf-dashboard/db";
-import { hasGroupCashFlowPeriod } from "@mf-dashboard/db/repository/group-cash-flow";
 import { saveScrapedDataBatch } from "@mf-dashboard/db/repository/save-scraped-data";
-import {
-  hasCashFlowPeriod,
-  getOldestCashFlowRefetchMonth,
-  type TransactionPeriodReplacement,
-} from "@mf-dashboard/db/repository/transactions";
+import type { TransactionPeriodReplacement } from "@mf-dashboard/db/repository/transactions";
 import type { CashFlowSummary, GroupCashFlowPeriodReplacement } from "@mf-dashboard/db/types";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { loginWithAuthState } from "./auth/login.js";
@@ -27,11 +21,7 @@ import {
   type CrawlerProgressReporter,
 } from "./crawler-progress.js";
 import { buildScrapedData, buildGroupOnlyScrapedData } from "./data-builder.js";
-import {
-  getHistoryMaxMonthsFromAnchor,
-  getHistoryMonth,
-  getHistoryMonthFromAnchor,
-} from "./history-months.js";
+import { getHistoryMonth } from "./history-months.js";
 import { debug, error, info, log, phase, warn } from "./logger.js";
 import { sendFailureNotifications, sendSuccessNotifications } from "./notification.js";
 import { captureExceptionOnce } from "./observability.js";
@@ -41,7 +31,6 @@ import { isNoGroup, switchGroup, NO_GROUP_ID } from "./scrapers/group.js";
 import { scrapeInstitutionCategories } from "./scrapers/institution-categories.js";
 
 const DEFAULT_ENV_PATH = path.resolve(import.meta.dirname, "../../../.env");
-const DEFAULT_DB_PATH = path.join(import.meta.dirname, "../../../data/moneyforward.db");
 const DEBUG_DIR = path.resolve(import.meta.dirname, "../debug");
 
 export interface CrawlerConfig {
@@ -49,10 +38,6 @@ export interface CrawlerConfig {
   cleanupGroups: boolean;
   defaultGroupName?: string;
   authState: "configured" | "none";
-  dbPath: string;
-  dbExists: boolean;
-  scrapeMode: string;
-  isHistoryMode: boolean;
   isDebug: boolean;
   isHeaded: boolean;
 }
@@ -89,24 +74,16 @@ function loadEnvFile(envPath = DEFAULT_ENV_PATH): void {
 
 export function loadCrawlerConfig(
   env: NodeJS.ProcessEnv = process.env,
-  fileExists: (filePath: string) => boolean = existsSync,
   authStateExists: () => boolean = hasAuthState,
 ): CrawlerConfig {
   const skipRefresh = env.SKIP_REFRESH === "true";
   const cleanupGroups = env.CLEANUP_GROUPS === "true";
-  const dbPath = env.DB_PATH || DEFAULT_DB_PATH;
-  const dbExists = fileExists(dbPath);
-  const scrapeMode = env.SCRAPE_MODE || (dbExists ? "month" : "history");
 
   return {
     skipRefresh,
     cleanupGroups,
     defaultGroupName: env.DEFAULT_GROUP_NAME || undefined,
     authState: authStateExists() ? "configured" : "none",
-    dbPath,
-    dbExists,
-    scrapeMode,
-    isHistoryMode: scrapeMode === "history",
     isDebug: env.DEBUG === "true",
     isHeaded: env.HEADED === "true",
   };
@@ -117,7 +94,6 @@ function logCrawlerOptions(config: CrawlerConfig): void {
   log(`SKIP_REFRESH:   ${config.skipRefresh}`);
   info(`CLEANUP_GROUPS: ${config.cleanupGroups}`);
   log(`DEFAULT_GROUP_NAME: ${config.defaultGroupName ? "configured" : "not configured"}`);
-  log(`SCRAPE_MODE:    ${config.scrapeMode} (DB exists: ${config.dbExists})`);
   log(`DEBUG:          ${config.isDebug}`);
   log(`HEADED:         ${config.isHeaded}`);
   log(`AUTH_STATE:     ${config.authState}`);
@@ -261,7 +237,7 @@ export async function runInstitutionCategoryPhase(page: Page): Promise<Map<strin
 export async function runCashFlowHistoryPhase(
   db: Db,
   page: Page,
-  config: Pick<CrawlerConfig, "isHistoryMode"> & { activeAccountingMonth?: string },
+  config: { activeAccountingMonth?: string },
   categoryDecision: CategoryDecisionRuntime = { config: null, usage: { llmCallsUsed: 0 } },
   progress?: CrawlerProgressReporter,
   publishHistory: (
@@ -279,39 +255,10 @@ export async function runCashFlowHistoryPhase(
 
   const targetGroupIds = [...new Set(groupIds.filter((groupId) => !isNoGroup(groupId)))];
 
-  const now = new Date();
-  const activeAccountingMonth = config.activeAccountingMonth ?? getHistoryMonth(now, 0);
-  const maxMonths = getHistoryMaxMonthsFromAnchor(activeAccountingMonth);
-
-  // Always refresh the current and previous periods so transactions posted late by an
-  // institution are incorporated.
-  let monthsToFetch = Math.min(2, maxMonths);
-  const oldestFetchableMonth = getHistoryMonthFromAnchor(activeAccountingMonth, maxMonths - 1);
-  const oldestRefetchMonth = await getOldestCashFlowRefetchMonth(db, oldestFetchableMonth);
-  if (oldestRefetchMonth && oldestRefetchMonth <= activeAccountingMonth) {
-    while (
-      monthsToFetch < maxMonths &&
-      getHistoryMonthFromAnchor(activeAccountingMonth, monthsToFetch - 1) > oldestRefetchMonth
-    ) {
-      monthsToFetch += 1;
-    }
-    if (monthsToFetch > Math.min(2, maxMonths)) {
-      info("Extending cash flow history to include queued refetch requests");
-    }
-  }
-  if (config.isHistoryMode) {
-    for (let i = 2; i < maxMonths; i++) {
-      const month = getHistoryMonthFromAnchor(activeAccountingMonth, i);
-      const missingGroupPeriod = await Promise.all(
-        targetGroupIds.map((groupId) =>
-          hasGroupCashFlowPeriod(db, groupId, month).then((found) => !found),
-        ),
-      ).then((missingPeriods) => missingPeriods.some(Boolean));
-      if (!(await hasCashFlowPeriod(db, month)) || missingGroupPeriod) {
-        monthsToFetch = Math.max(monthsToFetch, i + 1);
-      }
-    }
-  }
+  const activeAccountingMonth = config.activeAccountingMonth ?? getHistoryMonth(new Date(), 0);
+  // The previous period is always refreshed too, so that transactions posted late by an
+  // institution are incorporated. Older months are left to the backfill phase.
+  const monthsToFetch = 2;
 
   info(`Fetching ${monthsToFetch} months`);
 
@@ -419,7 +366,7 @@ export async function runCashFlowHistoryPhase(
   }
 }
 
-async function categorizeCashFlowIfConfigured(
+export async function categorizeCashFlowIfConfigured(
   page: Page,
   db: Db,
   cashFlow: CashFlowSummary,

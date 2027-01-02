@@ -1,28 +1,10 @@
 import { and, eq } from "drizzle-orm";
-import type { Db, DbExecutor } from "../index";
+import type { DbExecutor } from "../index";
 import { schema } from "../index";
 import type { GroupCashFlowPeriodReplacement } from "../types";
 import { now } from "../utils";
 
 const BATCH_SIZE = 500;
-
-export async function hasGroupCashFlowPeriod(
-  db: Db,
-  groupId: string,
-  month: string,
-): Promise<boolean> {
-  const period = await db
-    .select({ id: schema.groupCashFlowPeriods.id })
-    .from(schema.groupCashFlowPeriods)
-    .where(
-      and(
-        eq(schema.groupCashFlowPeriods.groupId, groupId),
-        eq(schema.groupCashFlowPeriods.month, month),
-      ),
-    )
-    .get();
-  return period !== undefined;
-}
 
 export async function replaceGroupCashFlowPeriod(
   db: DbExecutor,
