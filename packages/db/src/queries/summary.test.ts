@@ -1650,7 +1650,7 @@ describe("buildGroupTransactionCondition", () => {
       })
       .run();
 
-    const condition = buildGroupTransactionCondition([groupAccountId]);
+    const condition = buildGroupTransactionCondition([groupAccountId], TEST_GROUP_ID);
     const results = await db.select().from(schema.transactions).where(condition).all();
 
     expect(results).toHaveLength(2);
@@ -2080,13 +2080,26 @@ describe("グループ選択なしの未登録口座・解約済み口座", () =
       "transfer:30",
       "transfer:4",
     ]);
+  });
 
-    // Balance forecasting and account details keep the registered-account scope.
+  it("残高予測と口座別一覧は登録口座だけを対象にする", async () => {
+    const registered = await createExternalAccount("Bank A");
+    const closed = await createClosedAccount("Bank B");
+    await createTransaction({
+      accountId: registered,
+      date: "2025-04-01",
+      amount: 200,
+      type: "transfer",
+      transferTargetAccountId: closed,
+    });
+    await createTransaction({ accountId: closed, date: "2025-04-02", amount: 30, type: "expense" });
+    await createTransaction({ accountId: null, date: "2025-04-03", amount: 4, type: "expense" });
+
     const forForecast = await getTransactions(
       { groupId: GROUP_NONE_ID, includeTransferTargetAccounts: true },
       db,
     );
-    expect(forForecast.map(({ amount }) => amount).sort((a, b) => a - b)).toEqual([4, 30, 200]);
+    expect(forForecast.map(({ amount }) => amount)).toEqual([200]);
     expect(await getTransactionsByAccountId(closed, GROUP_NONE_ID, db)).toEqual([]);
   });
 
