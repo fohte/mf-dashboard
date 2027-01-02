@@ -126,8 +126,6 @@ export async function loadExpenseOptions(
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Reading expense options timed out.")), deadlineMs);
   });
-  // The deadline can pass while nothing is waiting for it, such as during the restore.
-  deadline.catch(() => {});
   const logIn = async () => {
     const context = await createBrowserContext(browser, { useAuthState: true });
     const page = await context.newPage();
