@@ -20,9 +20,9 @@ afterEach(() => {
 
 describe("MonthlyBalanceCard", () => {
   it.each([
-    { month: "2025-05", emptyCount: 0 },
-    { month: "2025-04", emptyCount: 1 },
-  ])("今月が 2025-05 で最新の月が $month のときの表示", async ({ month, emptyCount }) => {
+    { month: "2025-05", expected: "収支を表示する", emptyCount: 0 },
+    { month: "2025-04", expected: "「データがありません」を表示する", emptyCount: 1 },
+  ])("今月が 2025-05 で最新の月が $month なら$expected", async ({ month, emptyCount }) => {
     db.getLatestMonthlySummary.mockResolvedValue({
       month,
       totalIncome: 0,

@@ -1,3 +1,4 @@
+import { getJstYearMonthKey } from "@mf-dashboard/date-utils";
 import { describe, it, expect, vi } from "vitest";
 import { createFinancialTools } from "./tools";
 
@@ -53,6 +54,7 @@ const {
   getLatestAnalytics,
   getAvailableMonths,
   generateMonthRange,
+  listMonthsOfYear,
 } = await import("@mf-dashboard/db");
 
 const mockDb = {} as any;
@@ -159,6 +161,7 @@ describe("fetch coverage in responses", () => {
       year: 2025,
       incompleteMonths: [{ month: "2025-02", coverage: "none" }],
     });
+    expect(listMonthsOfYear).toHaveBeenCalledWith(2025);
   });
 
   it("getAvailableMonths lists incomplete months since the oldest listed month", async () => {
@@ -172,6 +175,7 @@ describe("fetch coverage in responses", () => {
       months,
       incompleteMonths: [{ month: "2025-02", coverage: "none" }],
     });
+    expect(generateMonthRange).toHaveBeenLastCalledWith("2025-01", getJstYearMonthKey());
   });
 
   it("getAvailableMonths returns empty lists without transactions", async () => {

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from "vitest";
 import { schema } from "../index";
+import { listMonthsOfYear } from "../shared/cash-flow-coverage";
 import {
   createTestDb,
   resetTestDb,
@@ -64,7 +65,7 @@ async function createAccount(name: string): Promise<number> {
   return id;
 }
 
-/** Inserts a transaction and returns the row a saved group view would list for it. */
+/** Inserts a transaction and returns its saved-view item with the stored values unchanged. */
 async function createTransaction(
   date: string,
   amount: number,
@@ -234,6 +235,18 @@ describe.each([
     ]);
   });
 
+  it("集計の開始月は、1年前の応当日より前の明細も含める", async () => {
+    await fetchPeriod(
+      groupId,
+      ["2025-05", "2025-05-01", "2025-05-31"],
+      [await createTransaction("2025-05-01", 6_000, "expense")],
+    );
+
+    const metrics = await getFinancialMetrics(groupId, db);
+
+    expect(metrics?.balance.trend).toMatchObject([{ month: "2025-05", expense: 6_000 }]);
+  });
+
   it("月平均は当月を除く掲載月数で割り、0円の取得済み月を数え未取得月を数えない", async () => {
     await fetchPeriod(groupId, FEB, [await createTransaction("2026-02-10", 6_000, "expense")]);
     await fetchPeriod(groupId, MAR);
@@ -253,4 +266,10 @@ it("保存済み表示が隠す明細は、そのグループの明細に数え�
   await fetchPeriod(TEST_GROUP_ID, MAR);
 
   expect(await getAvailableMonths(TEST_GROUP_ID, db)).toEqual([]);
+});
+
+it("年の月の一覧は古い順で、未来の月を含めない", () => {
+  expect(listMonthsOfYear(2026)).toEqual(["2026-01", "2026-02", "2026-03", "2026-04", "2026-05"]);
+  expect(listMonthsOfYear("2025")).toHaveLength(12);
+  expect(listMonthsOfYear(2027)).toEqual([]);
 });
