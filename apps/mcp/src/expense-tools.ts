@@ -42,6 +42,7 @@ export function registerExpenseTools(
 
         return textResult(JSON.stringify(await response.json(), null, 2));
       } catch (error) {
+        console.error(error instanceof Error ? error.message : error);
         captureExceptionOnce(error);
         return textResult(
           "一覧の取得に失敗しました。一度だけ呼び直し、それでも失敗する場合は支出元やカテゴリを推測せず、crawler の確認が必要だとユーザーに伝えてください。",
