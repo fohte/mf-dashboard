@@ -308,7 +308,7 @@ docker compose up -d web
 
 回答生成に失敗した場合はチャット内にエラーが表示される。まず3つのAI環境変数、APIキーの権限・利用上限、モデルIDを確認する。家計データが未取得の場合はcrawlerを実行してから再度質問する。
 
-ローカルの SQLite データを MCP クライアントから直接参照する場合は、read-only の MCP サーバーを利用できる。セットアップとクライアント設定は [`apps/mcp/README.md`](../apps/mcp/README.md) を参照する。
+ローカルの SQLite データを MCP クライアントから直接参照する場合は、MCP サーバーを利用できる。既定では読み取り専用で、`CRAWLER_URL` と `EXPENSE_API_TOKEN` を設定すると支出の登録もできる。セットアップとクライアント設定は [`apps/mcp/README.md`](../apps/mcp/README.md) を参照する。
 
 ### 未分類取引のカテゴリ決定
 

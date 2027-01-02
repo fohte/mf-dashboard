@@ -226,25 +226,28 @@ describe("startMcpServer", () => {
   });
 });
 
+function connectExpenseClient(env: Record<string, string> = {}) {
+  vi.stubEnv("CRAWLER_URL", "http://crawler:8766/");
+  vi.stubEnv("EXPENSE_API_TOKEN", "expense-token");
+  for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+  return connectClient(createMcpServer({} as Db, "group-a"));
+}
+
 describe("getExpenseOptions", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
-  function connectExpenseClient(env: Record<string, string> = {}) {
-    vi.stubEnv("CRAWLER_URL", "http://crawler:8766/");
-    vi.stubEnv("EXPENSE_API_TOKEN", "expense-token");
-    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
-    return connectClient(createMcpServer({} as Db, "group-a"));
-  }
-
   it.each(["CRAWLER_URL", "EXPENSE_API_TOKEN"])("%s がなければ公開しない", async (name) => {
     const client = await connectExpenseClient({ [name]: "" });
 
     const { tools } = await client.listTools();
 
-    expect(tools.map((tool) => tool.name)).not.toContain("getExpenseOptions");
+    const names = tools.map((tool) => tool.name);
+    expect(names).not.toContain("getExpenseOptions");
+    expect(names).not.toContain("registerExpense");
+    expect(names).not.toContain("getExpenseRegistration");
     expect(tools.length).toBeGreaterThan(0);
   });
 
@@ -283,5 +286,201 @@ describe("getExpenseOptions", () => {
 
     expect(result.isError).toBe(isError);
     expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(text) }]);
+  });
+});
+
+describe("expense registration", () => {
+  const requestId = "00000000-0000-4000-8000-000000000001";
+  const input = {
+    requestId,
+    date: "2026-01-02",
+    amount: 1234,
+    description: "テスト支出",
+    source: "テスト財布",
+    category: "食費",
+    subCategory: "食料品",
+  };
+  const registration = {
+    requestId,
+    date: "2026-01-02",
+    status: "registered",
+    category: "applied",
+    sync: "synced",
+  };
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function call(
+    name: "registerExpense" | "getExpenseRegistration",
+    respond: () => Promise<Response>,
+  ) {
+    const fetchMock = vi.fn<typeof fetch>(respond);
+    vi.stubGlobal("fetch", fetchMock);
+    const client = await connectExpenseClient();
+    const result = await client.callTool({
+      name,
+      arguments: name === "registerExpense" ? input : { requestId },
+    });
+    const [content] = result.content as { text: string }[];
+    return { fetchMock, isError: result.isError, text: content!.text };
+  }
+
+  it("書き込みと読み取りの annotation を付けて公開する", async () => {
+    const client = await connectExpenseClient();
+
+    const { tools } = await client.listTools();
+    const annotations = Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]));
+
+    expect(annotations.registerExpense).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+    });
+    expect(annotations.getExpenseRegistration).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+  });
+
+  it("入力と認証ヘッダーを crawler へ送り、応答をそのまま返す", async () => {
+    const { fetchMock, text, isError } = await call("registerExpense", async () =>
+      Response.json(registration),
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith("http://crawler:8766/expenses", {
+      method: "POST",
+      headers: { authorization: "Bearer expense-token", "content-type": "application/json" },
+      body: JSON.stringify(input),
+      signal: expect.any(AbortSignal),
+    });
+    expect(isError).toBe(false);
+    expect(text).toContain(JSON.stringify(registration, null, 2));
+  });
+
+  it("重複を確認済みの登録は allowDuplicate を crawler へ送る", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(registration));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = await connectExpenseClient();
+
+    await client.callTool({
+      name: "registerExpense",
+      arguments: { ...input, allowDuplicate: true },
+    });
+
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string)).toEqual({
+      ...input,
+      allowDuplicate: true,
+    });
+  });
+
+  it("requestId の状態を取得する", async () => {
+    const { fetchMock, text } = await call("getExpenseRegistration", async () =>
+      Response.json(registration),
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(`http://crawler:8766/expenses/${requestId}`, {
+      headers: { authorization: "Bearer expense-token" },
+      signal: expect.any(AbortSignal),
+    });
+    expect(text).toContain(JSON.stringify(registration, null, 2));
+  });
+
+  it.each([
+    [{ status: "queued" }, "crawler の実行が終わるまで"],
+    [{ status: "processing" }, "10 分たっても"],
+    [{ status: "registered", sync: "failed" }, "次の定期実行で反映"],
+    [{ status: "registered", category: "failed" }, "画面で設定する"],
+    [{ status: "unknown", reason: "confirmation_failed" }, "それでも unknown なら"],
+    [{ status: "not_registered", reason: "possible_duplicate" }, "allowDuplicate: true"],
+    [{ status: "not_registered", reason: "unknown_source" }, "新しい requestId"],
+    [{ status: "not_registered", reason: "unknown_category" }, "新しい requestId"],
+    [{ status: "not_registered", reason: "month_unavailable" }, "日付を直す場合は新しい requestId"],
+    [{ status: "not_registered", reason: "dry_run" }, "再試行しても変わらない"],
+    [{ status: "not_registered", reason: "not_sent" }, "再試行できます"],
+  ])("%o は次の行動がわかる文を添える", async (state, expected) => {
+    const { text, isError } = await call("registerExpense", async () =>
+      Response.json({ ...registration, ...state }, { status: 202 }),
+    );
+
+    expect(isError).toBe(false);
+    expect(text).toContain(expected);
+  });
+
+  it.each([
+    ["applied", "登録し直さないでください。SQLite への同期は終わっていない"],
+    ["failed", "登録し直さないでください。SQLite への同期は終わっていない"],
+    ["pending", "カテゴリの設定と SQLite への同期は終わっていない"],
+  ])("同期が未完了で category が %s なら、未完了の処理だけを伝える", async (category, expected) => {
+    const { text } = await call("registerExpense", async () =>
+      Response.json({ ...registration, category, sync: "pending" }, { status: 202 }),
+    );
+
+    expect(text).toContain(expected);
+  });
+
+  it.each([
+    [400, { error: "invalid_request", field: "date" }, "不正な項目: date)。値を推測で変えず"],
+    [409, { error: "request_mismatch" }, "今回の内容は受け付けていません"],
+  ])("HTTP %i は理由を返す", async (status, body, expected) => {
+    const { text, isError } = await call("registerExpense", async () =>
+      Response.json(body, { status }),
+    );
+
+    expect(isError).toBe(true);
+    expect(text).toContain(expected);
+  });
+
+  it.each([
+    ["打ち切り", async () => Promise.reject(new DOMException("timeout", "TimeoutError"))],
+    ["通信の切断", async () => Promise.reject(new TypeError("fetch failed"))],
+    ["500", async () => Response.json({}, { status: 500 })],
+    ["503", async () => Response.json({}, { status: 503 })],
+    ["壊れた応答", async () => new Response("{")],
+  ])("%s は再送せず、状態の確認を促す", async (_, respond) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { fetchMock, text, isError } = await call("registerExpense", respond);
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(isError).toBe(true);
+    expect(text).toContain("同じ requestId で getExpenseRegistration");
+    expect(text).toContain("新しい requestId で登録し直さないでください");
+  });
+
+  it("受け付けられていない requestId は再登録できると返す", async () => {
+    const { text, isError } = await call("getExpenseRegistration", async () =>
+      Response.json({ error: "not found" }, { status: 404 }),
+    );
+
+    expect(isError).toBe(false);
+    expect(text).toContain("同じ requestId で registerExpense");
+  });
+
+  it("状態を取得できなければエラーを返す", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { text, isError } = await call("getExpenseRegistration", async () =>
+      Response.json({}, { status: 503 }),
+    );
+
+    expect(isError).toBe(true);
+    expect(text).toContain("確認できませんでした");
+  });
+
+  it("ログと Sentry に支出の内容やトークンを出さない", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await call("registerExpense", async () => {
+      throw new TypeError(`${JSON.stringify(input)} Bearer expense-token`);
+    });
+
+    const message = "Expense API request failed (TypeError).";
+    expect(log.mock.calls).toEqual([[message]]);
+    expect(captureException.mock.calls).toEqual([[new Error(message)]]);
+    expect(captureException.mock.calls[0]![0]).not.toHaveProperty("cause");
   });
 });
