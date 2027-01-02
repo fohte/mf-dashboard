@@ -12,6 +12,7 @@ import {
   type CrawlerRunStateSnapshot,
   type CrawlerRunTimelineItem,
 } from "./crawler-run-state.js";
+import { info } from "./logger.js";
 
 const DEFAULT_LOCK_PATH = path.resolve(import.meta.dirname, "../../../data/crawler-run.lock");
 const DEFAULT_MAX_WAIT_MINUTES = 20;
@@ -708,6 +709,7 @@ async function acquireAfterExpense(
   options: CrawlerRunLockOptions,
 ): Promise<CrawlerRunLock> {
   const deadline = Date.now() + (options.expenseWaitMs ?? 0);
+  let waiting = false;
   while (true) {
     try {
       return await acquireCrawlerRunLock(source, options);
@@ -715,6 +717,8 @@ async function acquireAfterExpense(
       const heldByExpense =
         err instanceof CrawlerAlreadyRunningError && err.state.source === EXPENSE_LOCK_SOURCE;
       if (!heldByExpense || Date.now() >= deadline) throw err;
+      if (!waiting) info("Waiting for an expense operation to release the crawler lock");
+      waiting = true;
       await new Promise<void>((resolve) => setTimeout(resolve, EXPENSE_WAIT_RETRY_MS));
     }
   }
