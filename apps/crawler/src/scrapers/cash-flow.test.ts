@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { isCurrentAccountingPeriod } from "./cash-flow-history.js";
 import { getCashFlow, parseCashFlowMonthCsvHref, parseCashFlowMonthHeader } from "./cash-flow.js";
 
+const renderedHeader = { first: () => ({ waitFor: async () => undefined }) };
+
 describe("parseCashFlowMonthHeader", () => {
   test.each([
     ["2026年8月", "2026-08"],
@@ -56,6 +58,7 @@ describe("getCashFlow", () => {
   test("締め日跨ぎの当日期間ではCSVがなくてもTodayを再クリックしない", async () => {
     let monthHeader: Locator;
     monthHeader = {
+      filter: () => renderedHeader,
       first: vi.fn<() => Locator>(() => monthHeader),
       count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
       textContent: vi.fn<() => Promise<string | null>>().mockResolvedValue("2026/8/26 - 2026/9/25"),
@@ -121,6 +124,7 @@ describe("getCashFlow", () => {
 
     let monthHeader: Locator;
     monthHeader = {
+      filter: () => renderedHeader,
       first: vi.fn<() => Locator>(() => monthHeader),
       count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
       textContent: vi
@@ -135,8 +139,11 @@ describe("getCashFlow", () => {
       count: vi.fn<() => Promise<number>>().mockResolvedValue(0),
     } as unknown as Locator;
 
+    // The remembered month may have no transactions, so its table never becomes visible.
     const detailTable = {
-      waitFor: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      waitFor: async ({ state }: { state: string }) => {
+        if (state === "visible") throw new Error("Timeout");
+      },
     } as unknown as Locator;
     let todayButton: Locator;
     todayButton = {

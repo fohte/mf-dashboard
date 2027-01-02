@@ -4,13 +4,48 @@ import {
   buildMonthRange,
   extractCashFlowFromPage,
   isSupportedCashFlowAmount,
+  openCashFlowPage,
   parseDetailRow,
   resolveCashFlowAccountFields,
   resolveCashFlowDate,
   resolveCashFlowPeriod,
   scrapeCashFlowHistory,
+  selectCashFlowMonth,
   verifyCashFlowRowsComplete,
 } from "./cash-flow-history.js";
+
+const renderedHeader = { first: () => ({ waitFor: async () => undefined }) };
+
+describe("openCashFlowPage", () => {
+  test("表示中の年月が読めるようになるまで待つ", async () => {
+    let headerText = "";
+    const monthHeader = {
+      filter: () => ({
+        first: () => ({
+          waitFor: async () => {
+            headerText = "2026年7月";
+          },
+        }),
+      }),
+      first: () => monthHeader,
+      count: async () => 1,
+      textContent: async () => headerText,
+    };
+    const page = {
+      goto: async () => null,
+      locator: (selector: string) => {
+        if (selector === ".fc-header-title h2") return monthHeader;
+        // A month without transactions: no CSV link, and the table never becomes visible.
+        if (selector === "#cf-detail-table") return { waitFor: async () => undefined };
+        return { first: () => ({ count: async () => 0 }) };
+      },
+    } as unknown as Page;
+
+    await openCashFlowPage(page);
+
+    await expect(selectCashFlowMonth(page, "2026-07")).resolves.toMatchObject({ month: "2026-07" });
+  });
+});
 
 describe("buildMonthRange", () => {
   test.each([
@@ -146,6 +181,7 @@ describe("scrapeCashFlowHistory", () => {
     let headerText = "2026/5/26 - 2026/6/25";
     let monthHeader: Locator;
     monthHeader = {
+      filter: () => renderedHeader,
       first: vi.fn<() => Locator>(() => monthHeader),
       count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
       textContent: vi.fn<() => Promise<string | null>>().mockImplementation(async () => headerText),
@@ -166,8 +202,11 @@ describe("scrapeCashFlowHistory", () => {
       isVisible: vi.fn<() => Promise<boolean>>().mockResolvedValue(true),
       click: todayClick,
     } as unknown as Locator;
+    // The remembered month may have no transactions, so its table never becomes visible.
     const detailTable = {
-      waitFor: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+      waitFor: async ({ state }: { state: string }) => {
+        if (state === "visible") throw new Error("Timeout");
+      },
     } as unknown as Locator;
     const amountCell = {
       textContent: vi.fn<() => Promise<string | null>>().mockResolvedValue("0"),
@@ -229,6 +268,7 @@ describe("scrapeCashFlowHistory", () => {
     } as unknown as Locator;
     let monthHeader: Locator;
     monthHeader = {
+      filter: () => renderedHeader,
       first: vi.fn<() => Locator>(() => monthHeader),
       count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
       textContent: vi.fn<() => Promise<string | null>>().mockResolvedValue("2026年7月"),
@@ -293,6 +333,7 @@ describe("scrapeCashFlowHistory", () => {
         .mockResolvedValue("/cf/csv?year=2026&month=7"),
     });
     const monthHeader = self({
+      filter: () => renderedHeader,
       count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
       textContent: vi.fn<() => Promise<string | null>>().mockResolvedValue("2026年7月"),
     });
@@ -345,6 +386,7 @@ describe("scrapeCashFlowHistory", () => {
   test("IDのない取引行をselectorで除外せず月次抽出を失敗させる", async () => {
     let monthHeader: Locator;
     monthHeader = {
+      filter: () => renderedHeader,
       first: vi.fn<() => Locator>(() => monthHeader),
       count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
       textContent: vi.fn<() => Promise<string | null>>().mockResolvedValue("2026年7月"),
@@ -407,6 +449,7 @@ describe("scrapeCashFlowHistory", () => {
   test("空の集計セルを完全な月次結果として扱わない", async () => {
     let monthHeader: Locator;
     monthHeader = {
+      filter: () => renderedHeader,
       first: vi.fn<() => Locator>(() => monthHeader),
       count: vi.fn<() => Promise<number>>().mockResolvedValue(1),
       textContent: vi.fn<() => Promise<string | null>>().mockResolvedValue("2026年7月"),

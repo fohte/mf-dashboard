@@ -31,8 +31,8 @@ import {
 } from "./scrapers/cash-flow-history.js";
 import { NO_GROUP_ID, switchGroup } from "./scrapers/group.js";
 
-// shortcut: three adjacent months that always fail keep the older ones from being tried; order the
-// months by past failures if that happens.
+// shortcut: three targets in a row that always fail keep the remaining older ones from being tried;
+// order the months by past failures if that happens.
 const MAX_CONSECUTIVE_FAILURES = 3;
 
 /** Returns the months to fetch, newest first. The two newest months belong to the daily update. */
@@ -97,9 +97,19 @@ async function backfillMonth(
   }
 
   const groupCashFlowPeriods: GroupCashFlowPeriodReplacement[] = [];
+  let skippedGroupItems = 0;
   for (const groupId of groupIds) {
     const groupCashFlow = await readMonth(page, groupId, month);
-    groupCashFlowPeriods.push(toGroupCashFlowPeriod(groupId, month, groupCashFlow, cashFlow));
+    const period = toGroupCashFlowPeriod(groupId, month, groupCashFlow, cashFlow);
+    // Saved as empty, the month would count as fetched and never be read again.
+    if (groupCashFlow.items.length > 0 && period.items.length === 0) {
+      throw new Error(`No group transaction of ${month} is in the no-group view`);
+    }
+    skippedGroupItems += groupCashFlow.items.length - period.items.length;
+    groupCashFlowPeriods.push(period);
+  }
+  if (skippedGroupItems > 0) {
+    warn(`Skipped ${skippedGroupItems} group cash flow items absent from the no-group view`);
   }
 
   const [savedCount = 0] = await saveScrapedDataBatch(db, {
@@ -181,9 +191,12 @@ export async function runCashFlowBackfillPhase(
       }
     }
 
-    // Money Forward may remember the selected month, and other scrapes wait for a visible table before
-    // returning to today, which a month without transactions does not show.
-    if (stepId) await ensureCurrentCashFlowView(page);
+    // Money Forward may remember the selected month, so it is left on the current one. The page is
+    // reopened because a failed month can leave it unusable.
+    if (stepId) {
+      await openCashFlowPage(page);
+      await ensureCurrentCashFlowView(page);
+    }
   } catch (failure) {
     report("Cash flow backfill failed", failure);
   }

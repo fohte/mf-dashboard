@@ -17,11 +17,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vit
 import { runCashFlowBackfillPhase, selectBackfillMonths } from "./cash-flow-backfill.js";
 import { categorizeCashFlowMonth } from "./category-decision/categorize-cash-flow.js";
 import { createCrawlerProgressReporter, type CrawlerProgressReporter } from "./crawler-progress.js";
-import { info } from "./logger.js";
+import { info, warn } from "./logger.js";
 import { captureExceptionOnce } from "./observability.js";
 import {
   ensureCurrentCashFlowView,
   extractCashFlowFromPage,
+  openCashFlowPage,
   readOldestSelectableMonth,
   selectCashFlowMonth,
 } from "./scrapers/cash-flow-history.js";
@@ -261,10 +262,44 @@ describe("runCashFlowBackfillPhase", () => {
     expect(selectedMonths()).toEqual(["2030-04", "2030-03", "2030-02", "2030-01", "2029-12"]);
   });
 
-  test("月を取得した後は当月の表示に戻す", async () => {
+  test("月を取得した後は、家計簿を開き直して当月の表示に戻す", async () => {
     await run();
 
     expect(ensureCurrentCashFlowView).toHaveBeenCalledWith(page);
+    expect(vi.mocked(openCashFlowPage).mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+      vi.mocked(selectCashFlowMonth).mock.invocationCallOrder.at(-1)!,
+    );
+  });
+
+  // The no-group view is read first, then the group view.
+  const readGroupAs = (items: (month: string) => CashFlowItem[]) => {
+    let reads = 0;
+    vi.mocked(extractCashFlowFromPage).mockImplementation(async (_page, period) => {
+      reads += 1;
+      return reads % 2 === 1
+        ? summary(period!.month)
+        : summary(period!.month, items(period!.month));
+    });
+    vi.mocked(readOldestSelectableMonth).mockResolvedValue("2030-04");
+  };
+
+  test("グループの明細が全体の明細と1件も一致しない月は失敗にする", async () => {
+    readGroupAs((month) => [item(month, "unknown")]);
+
+    await expect(run()).resolves.toBe(false);
+
+    expect(await savedMonths()).toEqual([]);
+  });
+
+  test("グループの明細の一部が全体にない場合は、件数を警告して保存する", async () => {
+    readGroupAs((month) => [item(month), item(month, "unknown")]);
+
+    await expect(run()).resolves.toBe(true);
+
+    expect(await savedMonths()).toEqual(["2030-04"]);
+    expect(warn).toHaveBeenCalledWith(
+      "Skipped 1 group cash flow items absent from the no-group view",
+    );
   });
 
   test("失敗した月の保存済みデータと再取得の要求は残る", async () => {

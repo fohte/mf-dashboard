@@ -172,7 +172,7 @@ Every run fetches cash flow in two steps:
 
 - It first re-fetches the current and previous accounting periods, so delayed transactions and category updates are incorporated.
 - It then backfills older months, newest first, down to the oldest month Money Forward offers. A month is fetched when the database lacks it for the no-group view or any group, saved it before its period ended, or has it in `cash_flow_refetch_months`. Each month is saved on its own, so the next run resumes where this one stopped.
-- The backfill stops after 3 consecutive failed months or when a manual expense is queued. Its failures are reported without failing the run. A month with saved transactions is never replaced by an empty result.
+- The backfill stops after 3 consecutive failed months or when a manual expense is queued. Its failures are reported without failing the run. The backfill does not replace a month that has saved transactions when the no-group view returns none.
 - Backfilled months are not categorized, except queued refetch months from January of the previous year onward.
 
 To remove groups no longer present in Money Forward, run with `CLEANUP_GROUPS=true`. Otherwise, groups are only upserted and never deleted.

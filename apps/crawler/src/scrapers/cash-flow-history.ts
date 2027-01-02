@@ -237,6 +237,12 @@ export async function openCashFlowPage(page: Page): Promise<void> {
   await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
   // Not "visible": the view may still be on a month without transactions.
   await page.locator("#cf-detail-table").waitFor({ state: "attached", timeout: 10000 });
+  // The month header is rendered by the page script, so it can lag behind the table.
+  await page
+    .locator(".fc-header-title h2")
+    .filter({ hasText: /\d{4}/ })
+    .first()
+    .waitFor({ state: "attached", timeout: 10000 });
 }
 
 /** The oldest month of the year-month dropdown, which also lists future months. */
@@ -640,9 +646,7 @@ export async function scrapeCashFlowHistory(
 ): Promise<CashFlowHistoryResult[]> {
   log(`Scraping cash flow history for ${monthsToScrape} months...`);
 
-  await page.goto(mfUrls.cashFlow, { waitUntil: "domcontentloaded" });
-  // テーブルが表示されるまで待機
-  await page.locator("#cf-detail-table").waitFor({ state: "visible", timeout: 10000 });
+  await openCashFlowPage(page);
   await ensureCurrentCashFlowView(page);
 
   const results: CashFlowHistoryResult[] = [];

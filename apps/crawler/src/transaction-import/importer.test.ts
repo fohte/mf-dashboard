@@ -59,6 +59,9 @@ vi.mock("../scrapers/cash-flow-history.js", () => ({
   ensureCurrentCashFlowView: mocks.ensureCurrentCashFlowView,
   extractCashFlowFromPage: mocks.extractCashFlowFromPage,
   moveCashFlowPeriod: mocks.moveCashFlowPeriod,
+  openCashFlowPage: async (target: { goto: () => Promise<unknown> }) => {
+    await target.goto();
+  },
   readDisplayedCashFlowPeriod: mocks.readDisplayedCashFlowPeriod,
 }));
 vi.mock("../scrapers/group.js", () => ({
