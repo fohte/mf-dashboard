@@ -482,6 +482,18 @@ describe("runImportedPaymentImport", () => {
     expect(mocks.getImportedChargeCandidateRows).toHaveBeenCalledExactlyOnceWith({}, from);
   });
 
+  test("starts charge candidates at the oldest source date inside the window", async () => {
+    mocks.fetchImportedTransactions.mockResolvedValue({
+      account: "Example Pay",
+      refreshError: null,
+      transactions: [{ ...payment(1, "2025-03-12"), kind: "charge" }],
+    });
+
+    await runImportedPaymentImport(page, "http://source.example");
+
+    expect(mocks.getImportedChargeCandidateRows).toHaveBeenCalledExactlyOnceWith({}, "2025-03-12");
+  });
+
   test("does not look up charges older than the window on Money Forward", async () => {
     vi.setSystemTime(new Date("2025-04-15T12:00:00+09:00"));
     mocks.fetchImportedTransactions.mockResolvedValue({
