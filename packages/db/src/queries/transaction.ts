@@ -5,7 +5,12 @@ import {
   getGroupCashFlowPeriodRanges,
   getGroupCashFlowViewTransactions,
 } from "../shared/group-cash-flow-view";
-import { resolveGroupId, getAccountIdsForGroup } from "../shared/group-filter";
+import {
+  buildGroupAccountCondition,
+  getAccountIdsForGroup,
+  getCashFlowAccountIdsForGroup,
+  resolveGroupId,
+} from "../shared/group-filter";
 import { transformTransferToIncome } from "../shared/transfer";
 
 function selectTransactionRows(db: Db) {
@@ -45,12 +50,12 @@ export async function getTransactions(
   const groupId = await resolveGroupId(db, options?.groupId);
   if (!groupId) return [];
 
-  const accountIds = await getAccountIdsForGroup(db, groupId);
   const startDateCondition = options?.startDate
     ? gte(schema.transactions.date, options.startDate)
     : undefined;
 
   if (options?.includeTransferTargetAccounts) {
+    const accountIds = await getAccountIdsForGroup(db, groupId);
     if (accountIds.length === 0) return [];
     let query = selectTransactionRows(db)
       .where(
@@ -69,11 +74,11 @@ export async function getTransactions(
     );
   }
 
+  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
   const periods = await getGroupCashFlowPeriodRanges(db, groupId);
   if (periods.length === 0) {
-    if (accountIds.length === 0) return [];
     let query = selectTransactionRows(db)
-      .where(and(inArray(schema.transactions.accountId, accountIds), startDateCondition))
+      .where(and(buildGroupAccountCondition(accountIds, groupId), startDateCondition))
       .orderBy(desc(schema.transactions.date));
     if (options?.limit) query = query.limit(options.limit) as typeof query;
     return (await query.all()).map((transaction) =>
@@ -82,19 +87,12 @@ export async function getTransactions(
   }
 
   const uncoveredCondition = buildUncoveredGroupCashFlowDateCondition(periods);
-  const fallbackTransactions =
-    accountIds.length === 0
-      ? []
-      : await selectTransactionRows(db)
-          .where(
-            and(
-              inArray(schema.transactions.accountId, accountIds),
-              startDateCondition,
-              uncoveredCondition,
-            ),
-          )
-          .orderBy(desc(schema.transactions.date))
-          .all();
+  const fallbackTransactions = await selectTransactionRows(db)
+    .where(
+      and(buildGroupAccountCondition(accountIds, groupId), startDateCondition, uncoveredCondition),
+    )
+    .orderBy(desc(schema.transactions.date))
+    .all();
   const savedViewTransactions = await getGroupCashFlowViewTransactions(
     db,
     groupId,
@@ -120,35 +118,25 @@ export async function getTransactionsByMonth(
   const startDate = `${month}-01`;
   const endDate = `${month}-31`;
 
-  const accountIds = await getAccountIdsForGroup(db, groupId);
+  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
   const dateCondition = and(
     gte(schema.transactions.date, startDate),
     sql`${schema.transactions.date} <= ${endDate}`,
   );
   const periods = await getGroupCashFlowPeriodRanges(db, groupId);
   if (periods.length === 0) {
-    if (accountIds.length === 0) return [];
     const results = await selectTransactionRows(db)
-      .where(and(dateCondition, inArray(schema.transactions.accountId, accountIds)))
+      .where(and(dateCondition, buildGroupAccountCondition(accountIds, groupId)))
       .orderBy(desc(schema.transactions.date))
       .all();
     return results.map((transaction) => transformTransferToIncome(transaction, accountIds));
   }
 
   const uncoveredCondition = buildUncoveredGroupCashFlowDateCondition(periods);
-  const fallbackTransactions =
-    accountIds.length === 0
-      ? []
-      : await selectTransactionRows(db)
-          .where(
-            and(
-              dateCondition,
-              inArray(schema.transactions.accountId, accountIds),
-              uncoveredCondition,
-            ),
-          )
-          .orderBy(desc(schema.transactions.date))
-          .all();
+  const fallbackTransactions = await selectTransactionRows(db)
+    .where(and(dateCondition, buildGroupAccountCondition(accountIds, groupId), uncoveredCondition))
+    .orderBy(desc(schema.transactions.date))
+    .all();
   const savedViewTransactions = await getGroupCashFlowViewTransactions(db, groupId, dateCondition);
   return sortTransactionsByDate([
     ...fallbackTransactions.map((transaction) =>

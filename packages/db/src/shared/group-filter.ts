@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import type { Db } from "../index";
 import { schema } from "../index";
 
@@ -25,4 +25,30 @@ export async function getAccountIdsForGroup(db: Db, groupId: string): Promise<nu
     .where(eq(schema.groupAccounts.groupId, groupId))
     .all();
   return groupAccounts.map((ga) => ga.accountId);
+}
+
+/** 「グループ選択なし」のグループID */
+export const GROUP_NONE_ID = "0";
+
+/**
+ * 一覧と収支の対象になる口座ID
+ * 「グループ選択なし」は、解約などで group_accounts から外れた口座も含む
+ */
+export async function getCashFlowAccountIdsForGroup(db: Db, groupId: string): Promise<number[]> {
+  if (groupId !== GROUP_NONE_ID) return getAccountIdsForGroup(db, groupId);
+  const accounts = await db.select({ id: schema.accounts.id }).from(schema.accounts).all();
+  return accounts.map((account) => account.id);
+}
+
+/**
+ * 一覧と収支の対象になる明細の口座条件
+ * account_id が NULL の明細は「グループ選択なし」の収入・支出にだけ含める
+ */
+export function buildGroupAccountCondition(accountIds: number[], groupId: string) {
+  const inGroup = inArray(schema.transactions.accountId, accountIds);
+  if (groupId !== GROUP_NONE_ID) return inGroup;
+  return or(
+    inGroup,
+    and(isNull(schema.transactions.accountId), ne(schema.transactions.type, "transfer")),
+  );
 }
