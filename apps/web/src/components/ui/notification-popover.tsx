@@ -37,7 +37,9 @@ export function NotificationPopover({
     const targetUrl = new URL(event.currentTarget.href);
     const targetPath = targetUrl.pathname.replace(/\/$/, "");
     const currentPath = window.location.pathname.replace(/\/$/, "");
-    if (targetPath === currentPath) {
+    // The transaction tab is rendered without the forecast, so only a navigation can show it.
+    const hasForecast = new URLSearchParams(window.location.search).get("tab") !== "transactions";
+    if (targetPath === currentPath && hasForecast) {
       event.preventDefault();
       window.history.replaceState(null, "", targetUrl);
       window.dispatchEvent(new Event(BANK_FORECAST_ANCHOR_CHANGE_EVENT));

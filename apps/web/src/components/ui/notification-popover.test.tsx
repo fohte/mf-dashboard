@@ -49,6 +49,28 @@ describe("NotificationPopover", () => {
     expect(screen.queryByText("通知はありません")).toBeNull();
   });
 
+  it.each([
+    ["/cf?year=2025", 1],
+    ["/cf?tab=transactions", 0],
+  ])("%s で残高注意を選ぶと URL を %i 回差し替える", (url, replaceCount) => {
+    window.history.pushState(null, "", url);
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    render(
+      <NotificationPopover
+        errorAccounts={[]}
+        updatingAccounts={[]}
+        balanceAlerts={[{ accountId: 2, accountName: "銀行 B", forecastBalance: 100_000 }]}
+      />,
+    );
+
+    const alertLink = screen.getByRole("link");
+    alertLink.addEventListener("click", (event) => event.preventDefault());
+    fireEvent.click(alertLink);
+
+    expect(replaceState).toHaveBeenCalledTimes(replaceCount);
+    replaceState.mockRestore();
+  });
+
   it("更新ステータスの口座を選択したことを通知する", () => {
     const onNavigate = vi.fn<() => void>();
     render(

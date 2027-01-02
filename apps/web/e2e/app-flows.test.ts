@@ -218,6 +218,22 @@ test.describe("App flows", () => {
     await expect(page.getByPlaceholder("検索...")).toBeVisible();
   });
 
+  test("shows the forecast of a balance alert selected on the transaction tab", async ({
+    page,
+  }) => {
+    await page.goto("/cf?tab=transactions");
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("button", { name: /通知/ }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+
+    const alert = page.getByRole("region", { name: "残高注意" }).getByRole("link").first();
+    // Whether a demo account runs low depends on the date the forecast starts from.
+    test.skip((await alert.count()) === 0, "No demo account has a balance alert");
+    await alert.click();
+
+    await expect(page.getByRole("dialog", { name: /の入出金詳細$/ })).toBeVisible();
+  });
+
   test("disables monthly navigation at the available date boundaries", async ({ page }) => {
     await page.goto("/cf/2025-02");
     await expectHeading(page, "収支 - 2025年2月");
