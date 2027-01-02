@@ -110,11 +110,21 @@ export async function readExpenseOptions(
     await page.goto("about:blank");
     await groupScope[Symbol.asyncDispose]();
   };
+  const restoreInTime = () =>
+    within(restoreMs, "Restoring the group selection timed out.", restore());
+
+  let options: ExpenseOptions;
   try {
-    return await Promise.race([readForms(workPage), deadline]);
-  } finally {
-    await within(restoreMs, "Restoring the group selection timed out.", restore());
+    options = await Promise.race([readForms(workPage), deadline]);
+  } catch (err) {
+    await restoreInTime().catch((restoreError: unknown) => {
+      error("Failed to restore the group selection:", restoreError);
+      captureExceptionOnce(restoreError);
+    });
+    throw err;
   }
+  await restoreInTime();
+  return options;
 }
 
 export async function loadExpenseOptions(

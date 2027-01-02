@@ -262,20 +262,16 @@ describe("loadExpenseOptions", () => {
   }
 
   test.each([
-    ["restores the group", async () => {}, "timed out"],
-    [
-      "gives up on a stuck restore",
-      () => new Promise<void>(() => {}),
-      "Restoring the group selection",
-    ],
-  ])("%s before closing the browser at the deadline", async (_name, restore, message) => {
+    ["restores the group", async () => {}],
+    ["gives up on a stuck restore", () => new Promise<void>(() => {})],
+  ])("%s before closing the browser at the deadline", async (_name, restore) => {
     const { page, workPage } = fakePage();
     const close = launchWith(page);
     vi.mocked(loginWithAuthState).mockResolvedValue();
     switchGroup.mockImplementationOnce(() => new Promise<void>(() => {}));
     restoreGroup.mockReset().mockImplementationOnce(restore);
 
-    await expect(loadExpenseOptions(50, 50)).rejects.toThrow(message);
+    await expect(loadExpenseOptions(50, 50)).rejects.toThrow("Reading expense options timed out.");
     expect(workPage.close).toHaveBeenCalledBefore(restoreGroup);
     expect(page.goto).toHaveBeenCalledBefore(restoreGroup);
     expect(restoreGroup).toHaveBeenCalledBefore(close);
