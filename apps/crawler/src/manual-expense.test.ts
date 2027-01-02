@@ -147,7 +147,13 @@ let lockPath: string;
 const originalDbPath = process.env.DB_PATH;
 const originalDryRun = process.env.DRY_RUN;
 
-function createService({ deadlineMs = 5000, waitMs = 5000, afterFailure = () => {} } = {}) {
+function createService({
+  deadlineMs = 5000,
+  waitMs = 5000,
+  afterFailure = () => {},
+  acquireLock = () => acquireCrawlerRunLock("expense", { lockPath }),
+} = {}) {
+  const ownDir = tempDir;
   return createManualExpenseService({
     processExpense: (withDb, expense) =>
       processManualExpense(withDb, expense, { deadlineMs, restoreMs: 1000 }).catch(
@@ -156,7 +162,9 @@ function createService({ deadlineMs = 5000, waitMs = 5000, afterFailure = () => 
           throw err;
         },
       ),
-    acquireLock: () => acquireCrawlerRunLock("expense", { lockPath }),
+    // A worker that outlives its test would otherwise take the records of the next one, since
+    // the database path is read on every access.
+    acquireLock: () => (ownDir === tempDir ? acquireLock() : new Promise<never>(() => {})),
     optionsPath: path.join(tempDir, "expense-options.json"),
     waitMs,
     lockRetryMs: 5,
@@ -412,21 +420,68 @@ describe("manual expense registration", () => {
   });
 
   test.each([
-    { added: {}, status: "registered", updates: 1 },
-    { added: { description: "Another Store" }, status: "unknown", updates: 0 },
-    { added: { accountName: "Card A" }, status: "unknown", updates: 0 },
+    { added: {}, source: "なし", status: "registered", updates: 1 },
+    {
+      added: { accountName: "example pay " },
+      source: "Example Pay",
+      status: "registered",
+      updates: 1,
+    },
+    { added: { description: "Another Store" }, source: "なし", status: "unknown", updates: 0 },
+    { added: { accountName: "Card A" }, source: "なし", status: "unknown", updates: 0 },
   ])(
     "takes the new row of an unconfirmed send as $status: $added",
-    async ({ added, status, updates }) => {
+    async ({ added, source, status, updates }) => {
       mocks.submitExpense.mockImplementationOnce(async () => {
         mocks.rows.push(row(added));
         return { kind: "unconfirmed" };
       });
 
-      await expect(createService().register(input(requested))).resolves.toMatchObject({ status });
+      await expect(
+        createService().register(input({ ...requested, source })),
+      ).resolves.toMatchObject({ status });
       expect(mocks.updateCategory).toHaveBeenCalledTimes(updates);
     },
   );
+
+  test("trusts the single new row of an accepted send whatever its account name reads", async () => {
+    mocks.submitExpense.mockImplementationOnce(async () => {
+      mocks.rows.push(row({ accountName: "Card A" }));
+      return { kind: "accepted" };
+    });
+
+    await expect(createService().register(input())).resolves.toMatchObject({
+      status: "registered",
+    });
+  });
+
+  test("processes a request that arrives while a failing run ends", async () => {
+    let failFirstRun: (() => void) | undefined;
+    let runs = 0;
+    const service = createService({
+      acquireLock: async () => {
+        runs += 1;
+        if (runs === 1) {
+          await new Promise<void>((_, reject) => {
+            failFirstRun = () => reject(new Error("unreadable lock"));
+          });
+        }
+        return acquireCrawlerRunLock("expense", { lockPath });
+      },
+    });
+    const first = service.register(input());
+    await vi.waitFor(() => expect(failFirstRun).toBeDefined());
+    const second = service.register(input({ requestId: secondId, amount: 600 }));
+    await vi.waitFor(async () => expect(await saved(secondId)).toBeDefined());
+    // Lets the second request reach the worker before the run fails.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    failFirstRun!();
+
+    await expect(Promise.all([first, second])).resolves.toMatchObject([
+      { status: "registered" },
+      { status: "registered" },
+    ]);
+  });
 
   test.each([
     { appeared: [], sends: 1 },
@@ -526,7 +581,7 @@ describe("manual expense registration", () => {
     mocks.submitExpense.mockImplementationOnce(
       () => new Promise((resolve) => (finishSend = resolve)),
     );
-    const service = createService({ deadlineMs: 200 });
+    const service = createService({ deadlineMs: 1000 });
 
     await expect(service.register(input())).resolves.toMatchObject({ status: "unknown" });
     finishSend({ kind: "not_sent" });
@@ -534,8 +589,8 @@ describe("manual expense registration", () => {
 
     expect(await saved()).toMatchObject({ status: "unknown", previousMfIds: [] });
     expect(mocks.restoreGroup).toHaveBeenCalledOnce();
-    const lock = await acquireCrawlerRunLock("manual", { lockPath });
-    await lock.release();
+    // The worker releases the lock after it has answered the request.
+    await vi.waitFor(async () => (await acquireCrawlerRunLock("manual", { lockPath })).release());
   });
 
   test("queues while the crawler runs and registers after it ends", async () => {

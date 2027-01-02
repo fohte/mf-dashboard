@@ -119,8 +119,8 @@ async function register(
       candidate.largeCategoryName === expense.category &&
       candidate.middleCategoryName === expense.subCategory,
   );
-  // Whether a new row can be taken for an unconfirmed send. A row of an account that does not
-  // read as the source cannot, since the format of account names is not guaranteed.
+  // Whether a new row can be taken for an unconfirmed send. A row under another account name may
+  // be someone else's, so it is not taken, even though the same account could be written differently.
   const isOwnRow = (item: CashFlowItem) =>
     isMatchingImportedExpense(item, expense) &&
     (!item.accountName ||
