@@ -193,6 +193,7 @@ test.describe("App flows", () => {
 
     await page.getByRole("button", { name: "サマリー" }).click();
     await expectLocation(page, "/cf");
+    await expect(page.getByText("累計収入").first()).toBeVisible();
 
     await page.locator('a[href="/cf/2025-12/"]').click();
     await expectLocation(page, "/cf/2025-12");
