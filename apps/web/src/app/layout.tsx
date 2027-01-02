@@ -12,6 +12,7 @@ import { SidebarProvider } from "../components/layout/sidebar-context";
 import { parseChatSuggestedPrompts } from "../lib/chat-config";
 import { createRootMetadata } from "../lib/metadata";
 import { waitForRuntimeData } from "../lib/runtime-rendering";
+import { isStaticExport } from "../lib/static-export";
 
 export const metadata = createRootMetadata();
 
@@ -60,7 +61,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
         </div>
       </SidebarProvider>
     );
-    if (!isLLMEnabled() || process.env.NEXT_PUBLIC_STATIC_DEMO_BUILD === "true") {
+    if (!isLLMEnabled() || isStaticExport()) {
       content = dashboard;
     } else {
       content = (

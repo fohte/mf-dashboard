@@ -15,7 +15,10 @@ interface TransactionTableProps {
   mfId?: string;
   groupId?: string;
   showYearSelector?: boolean;
-  /** Requested year. Falls back to the latest year that has transactions. */
+  /**
+   * Year to show with `showYearSelector`; falls back to the latest year with transactions.
+   * Ignored with `month` or `mfId`, and in a static export.
+   */
   year?: string | string[];
 }
 

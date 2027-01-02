@@ -25,8 +25,10 @@ interface CFContentProps {
 export async function CFContent({ groupId, tab, year }: CFContentProps) {
   // Render only the visible tab, so the browser never receives the transactions of the other one.
   // A static export cannot read the URL, so it ships both tabs.
-  const rendersSummary = isStaticExport() || tab !== "transactions";
-  const rendersTransactions = isStaticExport() || tab === "transactions";
+  // The client tabs read the first value of a repeated parameter.
+  const activeTab = Array.isArray(tab) ? tab[0] : tab;
+  const rendersSummary = isStaticExport() || activeTab !== "transactions";
+  const rendersTransactions = isStaticExport() || activeTab === "transactions";
 
   const monthlySummaries = rendersSummary ? await getAllMonthlySummaries(groupId) : [];
 
