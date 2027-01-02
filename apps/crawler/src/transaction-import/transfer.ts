@@ -21,11 +21,9 @@ export function containsAccount(text: string, account: string): boolean {
 
 export function selectImportedChargeCandidates(
   rows: readonly ImportedChargeCandidateRow[],
-  fromDate: string,
-  oldestHistoryDate: string,
+  oldestDate: string,
   account: string,
 ): ImportedChargeCandidateRow[] {
-  const oldestDate = fromDate > oldestHistoryDate ? fromDate : oldestHistoryDate;
   return rows.filter((row) => {
     if (row.date < oldestDate || !row.description || !containsAccount(row.description, account)) {
       return false;

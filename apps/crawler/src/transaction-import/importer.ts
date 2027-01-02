@@ -21,7 +21,11 @@ import {
   reloadAccountingMonthView,
   withNoGroup,
 } from "../expense-registration.js";
-import { getHistoryMaxMonthsFromAnchor, getHistoryMonthFromAnchor } from "../history-months.js";
+import {
+  getHistoryMaxMonthsFromAnchor,
+  getHistoryMonth,
+  getHistoryMonthFromAnchor,
+} from "../history-months.js";
 import { info, warn } from "../logger.js";
 import { type CashFlowPeriod, moveCashFlowPeriod } from "../scrapers/cash-flow-history.js";
 import { fetchImportedTransactions, type ImportedTransaction } from "./api.js";
@@ -371,25 +375,23 @@ async function importImportedCharges(
   page: Page,
   transactions: readonly ImportedTransaction[],
   account: string,
-  historyRange: Pick<ReturnType<typeof getImportedHistoryRange>, "from">,
 ): Promise<void> {
   if (transactions.length === 0) return;
   const oldestHistoryDate = transactions.reduce(
     (oldest, transaction) => (transaction.date < oldest ? transaction.date : oldest),
     transactions[0]!.date,
   );
+  // Charge changes rewrite Money Forward rows, so they stay within the current and two previous
+  // calendar months even when the database holds older history.
+  const windowStart = `${getHistoryMonth(new Date(), 2)}-01`;
+  const oldestDate = windowStart > oldestHistoryDate ? windowStart : oldestHistoryDate;
   const db = getDb();
-  const rows = await getImportedChargeCandidateRows(db, historyRange.from);
-  const candidates = selectImportedChargeCandidates(
-    rows,
-    historyRange.from,
-    oldestHistoryDate,
-    account,
-  );
+  const rows = await getImportedChargeCandidateRows(db, oldestDate);
+  const candidates = selectImportedChargeCandidates(rows, oldestDate, account);
   if (candidates.length === 0) return;
 
   await withNoGroup(page, "source charge transfer", async () => {
-    const periods = await locateImportedChargePeriods(page, candidates, oldestHistoryDate);
+    const periods = await locateImportedChargePeriods(page, candidates, oldestDate);
     for (const period of periods) {
       if (needsCashFlowRefetch(period)) {
         await registerCashFlowRefetchMonth(db, period.month);
@@ -459,7 +461,7 @@ export async function runImportedPaymentImport(
   const result = await fetchImportedTransactions(configuredApiUrl, historyRange.from);
   if (result.refreshError) warn(result.refreshError);
   await importIntoMoneyForward(page, result.transactions, result.account, historyRange);
-  await importImportedCharges(page, result.transactions, result.account, historyRange);
+  await importImportedCharges(page, result.transactions, result.account);
   if (result.refreshError) {
     throw new Error(result.refreshError);
   }

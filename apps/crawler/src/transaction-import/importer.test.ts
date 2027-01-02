@@ -168,7 +168,7 @@ function setServerItems(month: string, items: CashFlowItem[]) {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(new Date("2026-12-31T12:00:00+09:00"));
+  vi.setSystemTime(new Date("2025-03-31T12:00:00+09:00"));
   vi.clearAllMocks();
   activePeriod = periods[2]!;
   serverItemsByMonth = {};
@@ -461,6 +461,46 @@ describe("runImportedPaymentImport", () => {
     expect(mocks.switchImportedChargeToTransfer).not.toHaveBeenCalled();
     expect(mocks.submitImportedTransferTarget).not.toHaveBeenCalled();
     expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  test.each([
+    ["in the middle of a year", "2025-05-15T12:00:00+09:00", "2025-03-01"],
+    ["in January", "2025-01-01T00:00:00+09:00", "2024-11-01"],
+    ["in February", "2025-02-28T23:59:59+09:00", "2024-12-01"],
+    ["at the end of a month", "2025-03-31T23:59:59+09:00", "2025-01-01"],
+    ["at a month start in JST only", "2025-03-31T15:00:00Z", "2025-02-01"],
+  ])("limits charge candidates to three calendar months %s", async (_label, now, from) => {
+    vi.setSystemTime(new Date(now));
+    mocks.fetchImportedTransactions.mockResolvedValue({
+      account: "Example Pay",
+      refreshError: null,
+      transactions: [{ ...payment(1, "2024-01-05"), kind: "charge" }],
+    });
+
+    await runImportedPaymentImport(page, "http://source.example");
+
+    expect(mocks.getImportedChargeCandidateRows).toHaveBeenCalledExactlyOnceWith({}, from);
+  });
+
+  test("does not look up charges older than the window on Money Forward", async () => {
+    vi.setSystemTime(new Date("2025-04-15T12:00:00+09:00"));
+    mocks.fetchImportedTransactions.mockResolvedValue({
+      account: "Example Pay",
+      refreshError: null,
+      transactions: [{ ...payment(1, "2025-01-05"), kind: "charge" }],
+    });
+    mocks.getImportedChargeCandidateRows.mockResolvedValue([
+      chargeCandidate({ mfId: "mf-old", date: "2025-01-31" }),
+      chargeCandidate({ mfId: "mf-recent", date: "2025-02-01" }),
+    ]);
+
+    await runImportedPaymentImport(page, "http://source.example");
+
+    expect(mocks.readImportedChargeRowState.mock.calls.map(([, mfId]) => mfId)).toEqual([
+      "mf-recent",
+    ]);
+    // A single step back reaches February; January is never opened.
+    expect(mocks.moveCashFlowPeriod).toHaveBeenCalledOnce();
   });
 
   test("switches a charge, sets its transfer target, and queues its accounting month", async () => {
@@ -814,6 +854,7 @@ describe("runImportedPaymentImport", () => {
   });
 
   test("includes an accounting period that starts before the January history boundary", async () => {
+    vi.setSystemTime(new Date("2026-12-31T12:00:00+09:00"));
     mocks.fetchImportedTransactions.mockResolvedValue({
       account: "Example Pay",
       refreshError: null,
@@ -975,6 +1016,7 @@ describe("runImportedPaymentImport", () => {
   });
 
   test("does not let an out-of-range pending payment block current payments", async () => {
+    vi.setSystemTime(new Date("2026-12-31T12:00:00+09:00"));
     const oldPayment = payment(1, "2024-12-12");
     const currentPayment = payment(2, "2025-03-12");
     mocks.fetchImportedTransactions.mockResolvedValue({
