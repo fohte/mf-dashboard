@@ -1,8 +1,9 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { closeDb, getDb, initDb, schema } from "@mf-dashboard/db";
+import { recordImportedPaymentMappings } from "@mf-dashboard/db/repository/imported-payments";
 import { getManualExpense, insertManualExpense } from "@mf-dashboard/db/repository/manual-expenses";
 import { saveScrapedDataBatch } from "@mf-dashboard/db/repository/save-scraped-data";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
@@ -24,6 +25,9 @@ const mocks = vi.hoisted(() => ({
   updateCategory: vi.fn<() => Promise<{ ok: boolean }>>(),
   restoreGroup: vi.fn<() => Promise<void>>(),
   notifyWebRefresh: vi.fn<() => Promise<void>>(),
+  login: vi.fn<() => Promise<void>>(),
+  categorize: vi.fn<(options: { cashFlow: { items: CashFlowItem[] } }) => Promise<unknown>>(),
+  categoryConfig: null as object | null,
   rows: [] as CashFlowItem[],
 }));
 
@@ -39,7 +43,7 @@ const page = vi.hoisted(() => {
 vi.mock("playwright", () => ({
   chromium: { launch: async () => ({ close: async () => {} }) },
 }));
-vi.mock("./auth/login.js", () => ({ loginWithAuthState: async () => {} }));
+vi.mock("./auth/login.js", () => ({ loginWithAuthState: mocks.login }));
 vi.mock("./browser/context.js", () => ({
   createBrowserContext: async () => ({ newPage: async () => page }),
 }));
@@ -97,7 +101,10 @@ vi.mock("./hooks/helpers.js", () => ({
   updateTransactionCategory: mocks.updateCategory,
 }));
 vi.mock("./category-decision/config.js", () => ({
-  loadCategoryDecisionConfig: async () => ({ config: null }),
+  loadCategoryDecisionConfig: async () => ({ config: mocks.categoryConfig }),
+}));
+vi.mock("./category-decision/categorize-cash-flow.js", () => ({
+  categorizeCashFlowMonth: mocks.categorize,
 }));
 vi.mock("./web-refresh.js", () => ({ notifyWebRefresh: mocks.notifyWebRefresh }));
 vi.mock("./observability.js", () => ({ captureExceptionOnce: vi.fn<() => void>() }));
@@ -153,7 +160,6 @@ function createService({ deadlineMs = 5000, waitMs = 5000 } = {}) {
     acquireLock: () => acquireCrawlerRunLock("expense", { lockPath }),
     optionsPath: path.join(tempDir, "expense-options.json"),
     waitMs,
-    pollMs: 5,
     lockRetryMs: 5,
     nextItemDelayMs: 0,
   });
@@ -184,8 +190,7 @@ async function insert(
 }
 
 beforeEach(async () => {
-  // Advancing, so that the response wait can expire.
-  vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+  vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(`${TODAY}T03:00:00Z`));
   vi.clearAllMocks();
   mocks.rows.length = 0;
@@ -200,6 +205,12 @@ beforeEach(async () => {
   }));
   mocks.updateCategory.mockResolvedValue({ ok: true });
   mocks.notifyWebRefresh.mockResolvedValue();
+  mocks.login.mockReset().mockResolvedValue();
+  mocks.categoryConfig = null;
+  mocks.categorize.mockReset().mockImplementation(async ({ cashFlow }) => ({
+    ...cashFlow,
+    items: cashFlow.items.map((item) => ({ ...item, category: "Decided" })),
+  }));
   delete process.env.DRY_RUN;
 
   tempDir = await mkdtemp(path.join(os.tmpdir(), "mf-dashboard-manual-expense-"));
@@ -459,5 +470,115 @@ describe("manual expense registration", () => {
 
     await expect(createService().register(input())).rejects.toThrow(DatabaseUnavailableError);
     expect(existsSync(path.join(tempDir, "missing.db"))).toBe(false);
+  });
+
+  const unconfirmedThen = async () => {
+    mocks.submitExpense.mockResolvedValueOnce({ kind: "unconfirmed" });
+    const service = createService();
+    await service.register(input());
+    return service;
+  };
+
+  test("resends when the only matching row belongs to another registration", async () => {
+    const service = await unconfirmedThen();
+    await service.register(input({ requestId: secondId, allowDuplicate: true }));
+
+    await expect(service.register(input())).resolves.toMatchObject({ status: "registered" });
+    expect(mocks.submitExpense).toHaveBeenCalledTimes(3);
+  });
+
+  test("does not resend when the import took the row of an unconfirmed send", async () => {
+    const service = await unconfirmedThen();
+    mocks.rows.push(row());
+    await recordImportedPaymentMappings(getDb(), [
+      {
+        sourceTransactionId: 1,
+        moneyForwardTransactionId: "row-1",
+        paymentDate: TODAY,
+        paymentDescription: "Example Store",
+        paymentAmount: 500,
+      },
+    ]);
+
+    await expect(service.register(input())).resolves.toMatchObject({
+      status: "unknown",
+      reason: "ambiguous_existing_rows",
+    });
+    expect(mocks.submitExpense).toHaveBeenCalledOnce();
+  });
+
+  test("can be retried after failing before the send", async () => {
+    mocks.login.mockRejectedValueOnce(new Error("login page changed"));
+    const service = createService();
+
+    await expect(service.register(input())).resolves.toMatchObject({
+      status: "not_registered",
+      reason: "processing_failed",
+    });
+    await expect(service.register(input())).resolves.toMatchObject({ status: "registered" });
+    expect(mocks.submitExpense).toHaveBeenCalledOnce();
+  });
+
+  const saveOptions = (fetchedAt: string) =>
+    writeFile(
+      path.join(tempDir, "expense-options.json"),
+      JSON.stringify({ sources: ["なし"], categories: [], fetchedAt }),
+    );
+
+  test.each([
+    [{ source: "Example Pay" }, "unknown_source"],
+    [{ category: "Category A", subCategory: "Subcategory A" }, "unknown_category"],
+  ])("rejects %o from fresh saved options without logging in", async (override, reason) => {
+    await saveOptions(new Date().toISOString());
+
+    await expect(createService().register(input(override))).resolves.toMatchObject({
+      status: "not_registered",
+      reason,
+    });
+    expect(mocks.login).not.toHaveBeenCalled();
+  });
+
+  test("reads the live form when the saved options are stale", async () => {
+    await saveOptions("2026-01-01T00:00:00Z");
+
+    await expect(createService().register(input({ source: "Example Pay" }))).resolves.toMatchObject(
+      {
+        status: "registered",
+      },
+    );
+  });
+
+  test.each([
+    {
+      name: "keeps the requested category",
+      override: { category: "Category A", subCategory: "Subcategory A" },
+      ours: "Category A",
+    },
+    { name: "decides an unspecified category first", override: {}, ours: "Decided" },
+  ])("$name", async ({ override, ours }) => {
+    mocks.categoryConfig = {};
+    mocks.rows.push(row({ mfId: "existing", description: "Another Store", amount: 100 }));
+
+    await expect(createService().register(input(override))).resolves.toMatchObject({
+      category: "applied",
+    });
+
+    const rows = await getDb().select().from(schema.transactions).all();
+    expect(Object.fromEntries(rows.map((item) => [item.description, item.category]))).toEqual({
+      "Example Store": ours,
+      "Another Store": "Decided",
+    });
+    // A requested category is not decided again; otherwise the new row precedes the LLM limit.
+    expect(mocks.categorize.mock.calls[0]![0].cashFlow.items[0]!.description).toBe(
+      override.category ? "Another Store" : "Example Store",
+    );
+  });
+
+  test("keeps the registration when setting the category fails", async () => {
+    mocks.updateCategory.mockResolvedValue({ ok: false });
+
+    await expect(
+      createService().register(input({ category: "Category A", subCategory: "Subcategory A" })),
+    ).resolves.toMatchObject({ status: "registered", category: "failed", sync: "synced" });
   });
 });

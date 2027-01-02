@@ -12,7 +12,12 @@ import { categorizeCashFlowMonth } from "./category-decision/categorize-cash-flo
 import { loadCategoryDecisionConfig } from "./category-decision/config.js";
 import type { CategoryCandidate } from "./category-decision/types.js";
 import { toGroupCashFlowPeriod } from "./crawler-phases.js";
-import { toSourceName, withLoggedInPage, withRestoredGroup } from "./expense-options.js";
+import {
+  findUnknownOption,
+  toSourceName,
+  withLoggedInPage,
+  withRestoredGroup,
+} from "./expense-options.js";
 import {
   findNewExpenseRows,
   locateAccountingPeriods,
@@ -80,46 +85,46 @@ async function register(
     write((db) => updateManualExpense(db, requestId, patch));
   // While true, a failure cannot prove that nothing was saved.
   let mayHaveSent = expense.previousMfIds !== null;
-  const reject = (reason: string, candidates: ManualExpense["candidates"] = null) =>
-    update(
-      mayHaveSent
-        ? { status: "unknown", reason }
-        : { status: "not_registered", reason, candidates, previousMfIds: null },
+  const reject = (reason: string, candidates: ManualExpense["candidates"] = null) => {
+    const status = mayHaveSent ? "unknown" : "not_registered";
+    warn(`Expense registration did not complete (status: ${status}, reason: ${reason}).`);
+    return update(
+      mayHaveSent ? { status, reason } : { status, reason, candidates, previousMfIds: null },
     );
+  };
 
   await switchGroup(page, NO_GROUP_ID);
   const categories = expense.category
     ? (await scrapeCategoryCandidates(page)).filter(({ isIncome }) => !isIncome)
     : [];
-  const matches = categories.filter(
-    (candidate) =>
-      candidate.largeCategoryName === expense.category &&
-      candidate.middleCategoryName === expense.subCategory,
-  );
-  const category = matches.length === 1 ? matches[0] : undefined;
   const [period] =
     (await locateAccountingPeriods(page, [expense], getImportedHistoryRange().from)) ?? [];
   if (!period) return reject("month_unavailable");
 
   const others = await write(getManualExpenses);
   const imported = await write(getImportedPaymentMappings);
+  const registeredIds = others.flatMap((other) =>
+    other.requestId === requestId ? [] : (other.mfId ?? []),
+  );
+  const importedIds = new Set(
+    imported.flatMap((mapping) => mapping.moneyForwardTransactionId ?? []),
+  );
   // Rows that another registration or an imported payment already owns.
-  const claimed = new Set([
-    ...others.flatMap((other) => (other.requestId === requestId ? [] : (other.mfId ?? []))),
-    ...imported.flatMap((mapping) => mapping.moneyForwardTransactionId ?? []),
-  ]);
+  const claimed = new Set([...registeredIds, ...importedIds]);
 
   if (expense.previousMfIds) {
-    const rows = findNewExpenseRows(
-      new Set([...expense.previousMfIds, ...claimed]),
+    // The import can take the row of an unconfirmed send, so such a row still forbids sending.
+    const unseen = findNewExpenseRows(
+      new Set([...expense.previousMfIds, ...registeredIds]),
       period.items,
       expense,
     );
+    const rows = unseen.filter((item) => !importedIds.has(item.mfId));
     const [row] = rows;
     if (rows.length === 1 && row && isMatchingImportedExpense(row, expense)) {
       return complete(row.mfId, period);
     }
-    if (rows.length > 0) return reject("ambiguous_existing_rows");
+    if (unseen.length > 0) return reject("ambiguous_existing_rows");
     mayHaveSent = false;
   } else if (
     !expense.allowDuplicate &&
@@ -132,19 +137,20 @@ async function register(
     name: toSourceName(label),
     value,
   }));
-  const sources = options.filter(({ name }) => name === expense.source);
-  const [source] = sources;
-  if (sources.length !== 1 || !source) {
-    return reject("unknown_source", { sources: options.map(({ name }) => name) });
-  }
-  if (expense.category && !category) {
-    return reject("unknown_category", {
-      categories: categories.map(({ largeCategoryName, middleCategoryName }) => ({
-        category: largeCategoryName,
-        subCategory: middleCategoryName,
-      })),
-    });
-  }
+  const unknown = findUnknownOption(expense, {
+    sources: options.map(({ name }) => name),
+    categories: categories.map(({ largeCategoryName, middleCategoryName }) => ({
+      category: largeCategoryName,
+      subCategory: middleCategoryName,
+    })),
+  });
+  if (unknown) return reject(unknown.reason, unknown.candidates);
+  const source = options.find(({ name }) => name === expense.source)!;
+  const category = categories.find(
+    (candidate) =>
+      candidate.largeCategoryName === expense.category &&
+      candidate.middleCategoryName === expense.subCategory,
+  );
   if (process.env.DRY_RUN === "true") return reject("dry_run");
 
   const previousMfIds = findNewExpenseRows(new Set(), period.items, expense).map(
@@ -170,92 +176,112 @@ async function register(
   async function complete(mfId: string, period: CashFlowPeriod): Promise<void> {
     await update({ status: "registered", mfId, reason: null, candidates: null });
 
-    let applied = false;
-    if (expense.category) {
-      try {
-        const csrfToken = await getCsrfToken(page);
-        if (category && csrfToken) {
-          assertActive();
-          applied = (await updateTransactionCategory(page, csrfToken, mfId, category)).ok;
-        }
-      } catch {
-        warn("Failed to set the category of a registered expense.");
-      }
-      await update({ categoryStatus: applied ? "applied" : "failed" });
-    }
+    const applied =
+      category !== undefined && (await applyCategory(page, mfId, category, assertActive));
+    if (expense.category) await update({ categoryStatus: applied ? "applied" : "failed" });
 
-    await sync(mfId, period, applied ? category : undefined);
+    const decided = await syncMonth(page, write, period, mfId, {
+      categoryRequested: expense.category !== null,
+      appliedCategory: applied ? category : undefined,
+    });
+    await update({
+      ...(!expense.category && { categoryStatus: decided ? "applied" : "skipped" }),
+      syncStatus: "synced",
+    });
   }
+}
 
-  /** Saves only the target month, including each group's view of it. */
-  async function sync(
-    mfId: string,
-    period: CashFlowPeriod,
-    appliedCategory: CategoryCandidate | undefined,
-  ): Promise<void> {
-    const summary = await extractCashFlowFromPage(page, period);
-    const ours = summary.items.find((item) => item.mfId === mfId);
-    if (!ours) throw new Error("The registered expense is missing from its accounting month.");
-    if (appliedCategory) {
-      ours.category = appliedCategory.largeCategoryName;
-      ours.subCategory = appliedCategory.middleCategoryName;
+async function applyCategory(
+  page: Page,
+  mfId: string,
+  category: CategoryCandidate,
+  assertActive: () => void,
+): Promise<boolean> {
+  try {
+    const csrfToken = await getCsrfToken(page);
+    if (!csrfToken) {
+      warn("Failed to set the category of a registered expense (missing CSRF token).");
+      return false;
     }
-    const others = summary.items.filter((item) => item.mfId !== mfId);
-    let items = [ours, ...others];
+    assertActive();
+    const { ok, status } = await updateTransactionCategory(page, csrfToken, mfId, category);
+    if (!ok) warn(`Failed to set the category of a registered expense (status: ${status}).`);
+    return ok;
+  } catch {
+    warn("Failed to set the category of a registered expense.");
+    return false;
+  }
+}
 
-    const { config } = await loadCategoryDecisionConfig(undefined, warn);
-    if (config) {
-      const decided = await write((db) =>
-        categorizeCashFlowMonth({
-          page,
-          db,
-          // First, so that the LLM call limit cannot leave the registered expense undecided.
-          cashFlow: { ...summary, items: expense.category ? others : items },
-          config,
-          usage: { llmCallsUsed: 0 },
-        }),
-      );
-      items = expense.category ? [ours, ...decided.items] : decided.items;
-    }
-    if (!expense.category) {
-      const decided = items.find((item) => item.mfId === mfId);
-      await update({
-        categoryStatus: decided?.category !== ours.category ? "applied" : "skipped",
-      });
-    }
+/**
+ * Saves only the month of the registered row, including each group's view of it. Returns whether
+ * the category decision changed that row's category.
+ */
+async function syncMonth(
+  page: Page,
+  write: WithDb,
+  period: CashFlowPeriod,
+  mfId: string,
+  {
+    categoryRequested,
+    appliedCategory,
+  }: { categoryRequested: boolean; appliedCategory: CategoryCandidate | undefined },
+): Promise<boolean> {
+  const summary = await extractCashFlowFromPage(page, period);
+  const ours = summary.items.find((item) => item.mfId === mfId);
+  if (!ours) throw new Error("The registered expense is missing from its accounting month.");
+  // The page was not reloaded after the category update, so it still shows the old category.
+  if (appliedCategory) {
+    ours.category = appliedCategory.largeCategoryName;
+    ours.subCategory = appliedCategory.middleCategoryName;
+  }
+  const others = summary.items.filter((item) => item.mfId !== mfId);
+  // `ours` goes first, so that the LLM call limit cannot leave it undecided.
+  let items = [ours, ...others];
 
-    const noGroupMonth = { ...summary, items };
-    const savedGroupIds = new Set(
-      (await write((db) => db.select({ id: schema.groups.id }).from(schema.groups).all())).map(
-        ({ id }) => id,
-      ),
-    );
-    const groupCashFlowPeriods: ReturnType<typeof toGroupCashFlowPeriod>[] = [];
-    for (const { id } of await getAllGroups(page)) {
-      // A group that the crawler has not saved yet cannot own a period.
-      if (isNoGroup(id) || !savedGroupIds.has(id)) continue;
-      await switchGroup(page, id);
-      await reloadAccountingMonthView(page, period);
-      const groupCashFlow = await extractCashFlowFromPage(page, period);
-      groupCashFlowPeriods.push(
-        toGroupCashFlowPeriod(id, period.month, groupCashFlow, noGroupMonth),
-      );
-    }
-
-    await write((db) =>
-      saveScrapedDataBatch(db, {
-        groupOnlyData: [],
-        historyMonths: [
-          {
-            month: period.month,
-            items,
-            dateRange: { from: period.periodStart, to: period.periodEnd },
-            isComplete: summary.isComplete,
-          },
-        ],
-        groupCashFlowPeriods,
+  const { config } = await loadCategoryDecisionConfig(undefined, warn);
+  if (config) {
+    const decided = await write((db) =>
+      categorizeCashFlowMonth({
+        page,
+        db,
+        cashFlow: { ...summary, items: categoryRequested ? others : items },
+        config,
+        usage: { llmCallsUsed: 0 },
       }),
     );
-    await update({ syncStatus: "synced" });
+    items = categoryRequested ? [ours, ...decided.items] : decided.items;
   }
+
+  const noGroupMonth = { ...summary, items };
+  const savedGroupIds = new Set(
+    (await write((db) => db.select({ id: schema.groups.id }).from(schema.groups).all())).map(
+      ({ id }) => id,
+    ),
+  );
+  const groupCashFlowPeriods: ReturnType<typeof toGroupCashFlowPeriod>[] = [];
+  for (const { id } of await getAllGroups(page)) {
+    // A group that the crawler has not saved yet cannot own a period.
+    if (isNoGroup(id) || !savedGroupIds.has(id)) continue;
+    await switchGroup(page, id);
+    await reloadAccountingMonthView(page, period);
+    const groupCashFlow = await extractCashFlowFromPage(page, period);
+    groupCashFlowPeriods.push(toGroupCashFlowPeriod(id, period.month, groupCashFlow, noGroupMonth));
+  }
+
+  await write((db) =>
+    saveScrapedDataBatch(db, {
+      groupOnlyData: [],
+      historyMonths: [
+        {
+          month: period.month,
+          items,
+          dateRange: { from: period.periodStart, to: period.periodEnd },
+          isComplete: summary.isComplete,
+        },
+      ],
+      groupCashFlowPeriods,
+    }),
+  );
+  return items.find((item) => item.mfId === mfId)?.category !== ours.category;
 }

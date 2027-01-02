@@ -921,6 +921,27 @@ describe("runImportedPaymentImport", () => {
     expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), "mf-changed")]);
   });
 
+  test.each([
+    { source: "Another Wallet", mappedId: "mf-1", sends: 1 },
+    { source: "Example Pay", mappedId: "mf-manual", sends: 0 },
+  ])(
+    "matches a manual expense paid from $source with $sends new submission(s)",
+    async ({ source, mappedId, sends }) => {
+      mocks.fetchImportedTransactions.mockResolvedValue({
+        account: "Example Pay",
+        refreshError: null,
+        transactions: [payment(1, "2025-03-12")],
+      });
+      mocks.getManualExpenses.mockResolvedValue([{ source, mfId: "mf-manual" } as ManualExpense]);
+      setServerItems("2025-03", [cashFlowItem("mf-manual", "2025-03-12")]);
+
+      await runImportedPaymentImport(page, "http://source.example");
+
+      expect(databaseMappings).toEqual([mappingFor(payment(1, "2025-03-12"), mappedId)]);
+      expect(mocks.submitImportedPayment).toHaveBeenCalledTimes(sends);
+    },
+  );
+
   test("maps only the required number when matching rows are in excess", async () => {
     mocks.fetchImportedTransactions.mockResolvedValue({
       account: "Example Pay",
