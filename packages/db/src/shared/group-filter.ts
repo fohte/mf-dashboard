@@ -44,7 +44,7 @@ export async function getCashFlowAccountIdsForGroup(db: Db, groupId: string): Pr
  * 一覧と収支の対象になる明細の口座条件
  * account_id が NULL の明細は「グループ選択なし」の収入・支出にだけ含める
  */
-export function buildGroupAccountCondition(accountIds: number[], groupId?: string) {
+export function buildGroupAccountCondition(accountIds: number[], groupId: string) {
   const inGroup = inArray(schema.transactions.accountId, accountIds);
   if (groupId !== GROUP_NONE_ID) return inGroup;
   return or(

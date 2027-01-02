@@ -4,6 +4,7 @@ import { getDbPath } from "../db-path";
 import type { Db } from "../index";
 import * as schema from "../schema/schema";
 import { buildGroupCashFlowDateRangeSql } from "../shared/group-cash-flow-view";
+import { GROUP_NONE_ID } from "../shared/group-filter";
 
 export const READ_ONLY_QUERY_MAX_ROWS = 200;
 export const READ_ONLY_QUERY_MAX_BYTES = 64 * 1024;
@@ -15,7 +16,7 @@ export const READ_ONLY_QUERY_MAX_SQLITE_HEAP_BYTES = 64 * 1024 * 1024;
 const MAX_RESULT_COLUMNS = 32;
 const MAX_JOIN_COUNT = 8;
 const MAX_UNION_COUNT = 8;
-const GLOBAL_SNAPSHOT_GROUP_ID = "0";
+const GLOBAL_SNAPSHOT_GROUP_ID = GROUP_NONE_ID;
 const EXCLUDED_CHAT_QUERY_TABLE_NAMES = new Set([
   "group_cash_flow_periods",
   "group_cash_flow_items",

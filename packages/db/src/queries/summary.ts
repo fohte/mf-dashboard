@@ -60,7 +60,7 @@ export function buildOutsideTransferCondition(accountIds: number[]) {
  * - グループ内アカウントのトランザクション (通常の収入/支出 + グループ外への振替)
  * - グループ外からグループ内への振替 (支出として扱う)
  */
-export function buildGroupTransactionCondition(accountIds: number[], groupId?: string) {
+export function buildGroupTransactionCondition(accountIds: number[], groupId: string) {
   return or(
     and(
       buildGroupAccountCondition(accountIds, groupId),
