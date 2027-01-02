@@ -392,14 +392,13 @@ describe("expense registration", () => {
   it.each([
     [{ status: "queued" }, "crawler の実行が終わるまで"],
     [{ status: "processing" }, "10 分たっても"],
-    [{ status: "registered", sync: "pending" }, "同期は終わっていない"],
     [{ status: "registered", sync: "failed" }, "次の定期実行で反映"],
     [{ status: "registered", category: "failed" }, "画面で設定する"],
     [{ status: "unknown", reason: "confirmation_failed" }, "それでも unknown なら"],
     [{ status: "not_registered", reason: "possible_duplicate" }, "allowDuplicate: true"],
     [{ status: "not_registered", reason: "unknown_source" }, "新しい requestId"],
     [{ status: "not_registered", reason: "unknown_category" }, "新しい requestId"],
-    [{ status: "not_registered", reason: "month_unavailable" }, "再試行しても変わらない"],
+    [{ status: "not_registered", reason: "month_unavailable" }, "日付を直す場合は新しい requestId"],
     [{ status: "not_registered", reason: "dry_run" }, "再試行しても変わらない"],
     [{ status: "not_registered", reason: "not_sent" }, "再試行できます"],
   ])("%o は次の行動がわかる文を添える", async (state, expected) => {
@@ -412,8 +411,20 @@ describe("expense registration", () => {
   });
 
   it.each([
-    [400, { error: "invalid_request", field: "date" }, "不正な項目: date"],
-    [409, { error: "request_mismatch" }, "別の内容で使われています"],
+    ["applied", "登録し直さないでください。SQLite への同期は終わっていない"],
+    ["failed", "登録し直さないでください。SQLite への同期は終わっていない"],
+    ["pending", "カテゴリの設定と SQLite への同期は終わっていない"],
+  ])("同期が未完了で category が %s なら、未完了の処理だけを伝える", async (category, expected) => {
+    const { text } = await call("registerExpense", async () =>
+      Response.json({ ...registration, category, sync: "pending" }, { status: 202 }),
+    );
+
+    expect(text).toContain(expected);
+  });
+
+  it.each([
+    [400, { error: "invalid_request", field: "date" }, "不正な項目: date)。値を推測で変えず"],
+    [409, { error: "request_mismatch" }, "今回の内容は受け付けていません"],
   ])("HTTP %i は理由を返す", async (status, body, expected) => {
     const { text, isError } = await call("registerExpense", async () =>
       Response.json(body, { status }),

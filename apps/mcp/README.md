@@ -108,15 +108,15 @@ codex mcp add moneyforward \
 
 `registerExpense` の入力は次のとおり。現金で払った支出は、支出元に現金の口座を指定する。
 
-| 入力                       | 内容                                                   |
-| -------------------------- | ------------------------------------------------------ |
-| `requestId`                | 支出 1 件ごとの UUID。再試行では同じ値と同じ内容を使う |
-| `date`                     | 支払日 (`YYYY-MM-DD`)。省略すると日本時間の当日        |
-| `amount`                   | 金額 (1 以上の整数)                                    |
-| `description`              | 支出の内容                                             |
-| `source`                   | `getExpenseOptions` にある支出元の名前                 |
-| `category` / `subCategory` | 両方指定するか、両方省略する                           |
-| `allowDuplicate`           | 重複の可能性で止まった支出を、別の支出として登録する   |
+| 入力                       | 内容                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------- |
+| `requestId`                | 支出 1 件ごとの UUID。再試行では同じ値と同じ内容を使う                                      |
+| `date`                     | 支払日 (`YYYY-MM-DD`)。省略すると日本時間の当日。指定できるのは前年の 1 月 1 日から当日まで |
+| `amount`                   | 金額 (1 以上の整数)                                                                         |
+| `description`              | 支出の内容                                                                                  |
+| `source`                   | `getExpenseOptions` にある支出元の名前                                                      |
+| `category` / `subCategory` | 両方指定するか、両方省略する                                                                |
+| `allowDuplicate`           | 重複の可能性で止まった支出を、別の支出として登録する                                        |
 
 カテゴリを省略した支出は、crawler の[カテゴリ決定](../../docs/setup.md#未分類取引のカテゴリ決定)が有効で判定できた場合だけ分類し、それ以外は未分類のままにする (`category` が `skipped`)。
 
@@ -142,7 +142,7 @@ codex mcp add moneyforward \
    - `registerExpense` のような書き込みツールは、既定で実行前に確認が出る。権限と状況によって確認の有無は変わる
    - ヘルプセンターが対象に挙げるプランは Business と Enterprise / Edu (web 版のみ)。Free、Plus、Pro で書き込みツールを使えるかは、上の 2 つの文書に記載がない
 4. ChatGPT から `getExpenseOptions` を呼び、接続を確認する
-5. 実際に支払った支出を 1 件、`registerExpense` で登録する。架空の支出は登録しない
+5. 実際に支払った支出のうち、支出元が既定グループに含まれるものを 1 件、`registerExpense` で登録する。架空の支出は登録しない
 6. `getExpenseRegistration` で `status` が `registered`、`sync` が `synced` であることを確認し、`getTransactionsByMonth` でその支出が返ることを確認する
 
 ## 利用可能なツール
