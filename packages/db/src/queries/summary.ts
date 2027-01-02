@@ -1,11 +1,14 @@
 import { getJstDateParts, getJstYearMonthKey } from "@mf-dashboard/date-utils";
 import { eq, and, gte, lt, ne, sql, inArray, or, notInArray } from "drizzle-orm";
 import { getDb, type Db, schema } from "../index";
+import { classifyMonthCoverage, type MonthCoverage } from "../shared/cash-flow-coverage";
 import {
   buildUncoveredGroupCashFlowDateCondition,
   getGroupCashFlowPeriodRanges,
   getGroupCashFlowViewTransactions,
+  mergePeriods,
   type GroupCashFlowPeriodRange,
+  getCashFlowDatePrefixes,
 } from "../shared/group-cash-flow-view";
 import {
   buildAccountCondition,
@@ -392,6 +395,58 @@ function getDisplayedCashFlowTotals(
   return { totalIncome, totalExpense, months: new Set(totalsByMonth.keys()) };
 }
 
+/** Merged periods whose transactions were fetched for the selected view. */
+async function getFetchedPeriods(db: Db, groupId: string) {
+  if (groupId !== GROUP_NONE_ID) {
+    return mergePeriods(await getGroupCashFlowPeriodRanges(db, groupId));
+  }
+  return mergePeriods(
+    await db
+      .select({
+        periodStart: schema.cashFlowPeriods.periodStart,
+        periodEnd: schema.cashFlowPeriods.periodEnd,
+      })
+      .from(schema.cashFlowPeriods)
+      .all(),
+  );
+}
+
+/** Months with a transaction that the selected view lists or aggregates. */
+async function getTransactionMonths(db: Db, groupId: string): Promise<Set<string>> {
+  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
+  return getCashFlowDatePrefixes(
+    db,
+    groupId,
+    7,
+    or(buildGroupAccountCondition(accountIds, groupId), buildOutsideTransferCondition(accountIds)),
+  );
+}
+
+async function getCoverageClassifier(db: Db, groupId: string) {
+  const transactionMonths = await getTransactionMonths(db, groupId);
+  const fetchedPeriods = await getFetchedPeriods(db, groupId);
+  return {
+    transactionMonths,
+    classify: (month: string): MonthCoverage => ({
+      month,
+      coverage: classifyMonthCoverage(month, fetchedPeriods, transactionMonths.has(month)),
+    }),
+  };
+}
+
+/** Coverage of each month, in the given order. */
+export async function getMonthCoverages(
+  months: string[],
+  groupIdParam?: string,
+  db: Db = getDb(),
+): Promise<MonthCoverage[]> {
+  const groupId = await resolveGroupId(db, groupIdParam);
+  if (!groupId) return months.map((month) => ({ month, coverage: "none" }));
+
+  const { classify } = await getCoverageClassifier(db, groupId);
+  return months.map(classify);
+}
+
 // Get the latest monthly summary (dynamically calculated from transactions, filtered by group)
 export async function getLatestMonthlySummary(groupIdParam?: string, db: Db = getDb()) {
   const groupId = await resolveGroupId(db, groupIdParam);
@@ -403,7 +458,7 @@ export async function getLatestMonthlySummary(groupIdParam?: string, db: Db = ge
 }
 
 // Get monthly summaries calculated from transactions (filtered by group)
-// トランザクションがない月も含めて、最古の月から現在月までの全ての月を返す
+// Covers the same months as getAvailableMonths.
 export async function getMonthlySummaries(
   options?: { limit?: number; groupId?: string },
   db: Db = getDb(),
@@ -415,24 +470,8 @@ export async function getMonthlySummaries(
   const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
   const periods = await getGroupCashFlowPeriodRanges(db, groupId);
 
-  // 最古の月を取得
-  const oldestResult = await db
-    .select({
-      month: sql<string>`MIN(substr(${schema.transactions.date}, 1, 7))`.as("month"),
-    })
-    .from(schema.transactions)
-    .where(buildGroupAccountCondition(accountIds, groupId))
-    .get();
-
-  const oldestMonths = [
-    ...(oldestResult?.month ? [oldestResult.month] : []),
-    ...periods.map((period) => period.periodStart.substring(0, 7)),
-  ];
-  if (oldestMonths.length === 0) return [];
-
-  // 最古の月から現在月までの全ての月を生成
-  const currentMonth = getJstYearMonthKey();
-  const allMonths = generateMonthRange(oldestMonths.sort()[0]!, currentMonth);
+  const months = await getAvailableMonths(groupId, db);
+  if (months.length === 0) return [];
 
   // 通常の収入/支出を集計
   const uncoveredCondition = buildUncoveredGroupCashFlowDateCondition(periods);
@@ -471,8 +510,8 @@ export async function getMonthlySummaries(
     await getGroupCashFlowViewTransactions(db, groupId),
   );
 
-  // 全ての月に対してサマリーを生成（トランザクションがない月は0で埋める）
-  const summaries = allMonths.map((month) => {
+  // A fetched month without transactions becomes zero.
+  const summaries = months.map(({ month, coverage }) => {
     const data = resultMap.get(month) || { regularIncome: 0, totalExpense: 0 };
     const transferIncome = transferIncomeMap.get(month) || 0;
     const transferExpense = transferExpenseMap.get(month) || 0;
@@ -483,6 +522,7 @@ export async function getMonthlySummaries(
       totalIncome,
       totalExpense,
       netIncome: totalIncome - totalExpense,
+      coverage,
     };
   });
 
@@ -492,31 +532,18 @@ export async function getMonthlySummaries(
   return summaries;
 }
 
-// Get all available months from oldest transaction to current month (filtered by group)
+// Months from the first transaction to the current one, newest first, without unfetched months.
 export async function getAvailableMonths(groupIdParam?: string, db: Db = getDb()) {
   const groupId = await resolveGroupId(db, groupIdParam);
   if (!groupId) return [];
 
-  // Get account IDs for group
-  const accountIds = await getCashFlowAccountIdsForGroup(db, groupId);
+  const { transactionMonths, classify } = await getCoverageClassifier(db, groupId);
+  const oldestMonth = [...transactionMonths].sort()[0];
+  if (!oldestMonth) return [];
 
-  // Get the oldest month from transactions
-  const oldestResult = await db
-    .select({
-      month: sql<string>`MIN(substr(${schema.transactions.date}, 1, 7))`.as("month"),
-    })
-    .from(schema.transactions)
-    .where(buildGroupAccountCondition(accountIds, groupId))
-    .get();
-
-  if (!oldestResult?.month) return [];
-
-  // Generate all months from oldest to current
-  const currentMonth = getJstYearMonthKey();
-
-  const months = generateMonthRange(oldestResult.month, currentMonth);
-
-  return months.map((month) => ({ month }));
+  return generateMonthRange(oldestMonth, getJstYearMonthKey())
+    .map(classify)
+    .filter(({ coverage }) => coverage !== "none");
 }
 
 // Get monthly summary for a specific month (dynamically calculated from transactions, filtered by group)

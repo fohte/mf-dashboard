@@ -67,6 +67,7 @@ export const Default: Story = {
       totalIncome: 350000,
       totalExpense: 220000,
       netIncome: 130000,
+      coverage: "complete",
     });
   },
 };
@@ -98,6 +99,7 @@ export const SingleCategory: Story = {
       totalIncome: 300000,
       totalExpense: 200000,
       netIncome: 100000,
+      coverage: "complete",
     });
   },
 };
@@ -139,6 +141,7 @@ export const NoPeriodComparison: Story = {
       totalIncome: 250000,
       totalExpense: 180000,
       netIncome: 70000,
+      coverage: "complete",
     });
   },
 };

@@ -47,17 +47,16 @@ export function MonthlyIncomeExpenseChartClient({ data, groupId }: MonthlyIncome
     months.push(month);
   }
 
-  // Build chart data with 12 months, filling missing months with 0
+  // A month missing from data has no known totals (unfetched, or before the first transaction),
+  // so leave a gap instead of zero.
   const chartData = months.map((month) => {
     const d = dataMap.get(month);
-    const income = d?.totalIncome ?? 0;
-    const expense = d?.totalExpense ?? 0;
     return {
       month: getShortMonth(month),
       originalMonth: month,
-      収入: income,
-      支出: -expense,
-      収支: income - expense,
+      収入: d ? d.totalIncome : null,
+      支出: d ? -d.totalExpense : null,
+      収支: d ? d.totalIncome - d.totalExpense : null,
     };
   });
 
@@ -67,8 +66,8 @@ export function MonthlyIncomeExpenseChartClient({ data, groupId }: MonthlyIncome
   };
 
   // Calculate Y axis domain based on actual income and expense ranges
-  const maxIncome = Math.max(...chartData.map((d) => d.収入), 1);
-  const maxExpense = Math.max(...chartData.map((d) => Math.abs(d.支出)), 1);
+  const maxIncome = Math.max(...chartData.map((d) => d.収入 ?? 0), 1);
+  const maxExpense = Math.max(...chartData.map((d) => Math.abs(d.支出 ?? 0)), 1);
 
   // Add 10% padding and round to nice value
   const yAxisMax = roundToNice(maxIncome * 1.1);

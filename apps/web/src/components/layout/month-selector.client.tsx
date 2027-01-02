@@ -21,11 +21,9 @@ export function MonthSelectorClient({
 }: MonthSelectorProps) {
   const router = useRouter();
 
-  const currentIndex = availableMonths.indexOf(currentMonth);
-  // availableMonths is sorted desc (newest first), so "prev" is index + 1, "next" is index - 1
-  const prevMonth =
-    currentIndex < availableMonths.length - 1 ? availableMonths[currentIndex + 1] : null;
-  const nextMonth = currentIndex > 0 ? availableMonths[currentIndex - 1] : null;
+  // availableMonths is sorted desc (newest first) and may not contain currentMonth.
+  const prevMonth = availableMonths.find((month) => month < currentMonth);
+  const nextMonth = availableMonths.findLast((month) => month > currentMonth);
 
   const options = availableMonths.map((month) => ({
     value: month,

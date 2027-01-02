@@ -1,3 +1,4 @@
+import { getJstYearMonthKey } from "@mf-dashboard/date-utils";
 import { describe, it, expect, vi } from "vitest";
 import { createFinancialTools } from "./tools";
 
@@ -33,6 +34,11 @@ vi.mock("@mf-dashboard/db", () => ({
   getCategoryChangesForPeriod: vi.fn<AnyMock>(() => null),
   getFinancialMetrics: vi.fn<AnyMock>(() => null),
   getLatestAnalytics: vi.fn<AnyMock>(() => null),
+  generateMonthRange: vi.fn<AnyMock>(() => ["2025-03", "2025-02", "2025-01"]),
+  listMonthsOfYear: vi.fn<AnyMock>(() => ["2025-01", "2025-02"]),
+  getMonthCoverages: vi.fn<AnyMock>((months: string[]) =>
+    months.map((month) => ({ month, coverage: month === "2025-02" ? "none" : "complete" })),
+  ),
 }));
 
 const {
@@ -46,6 +52,9 @@ const {
   getYearToDateSummary,
   getCategoryChangesForPeriod,
   getLatestAnalytics,
+  getAvailableMonths,
+  generateMonthRange,
+  listMonthsOfYear,
 } = await import("@mf-dashboard/db");
 
 const mockDb = {} as any;
@@ -130,5 +139,49 @@ describe("createFinancialTools", () => {
     const tools = createFinancialTools(mockDb, groupId);
     await tools.getLatestAnalytics.execute!({}, execOpts);
     expect(getLatestAnalytics).toHaveBeenCalledWith(groupId, mockDb);
+  });
+});
+
+describe("fetch coverage in responses", () => {
+  const tools = createFinancialTools(mockDb, groupId);
+
+  it.each([
+    ["getTransactionsByMonth", { transactions: [] }],
+    ["getMonthlySummaryByMonth", { summary: undefined }],
+    ["getMonthlyCategoryTotals", { categoryTotals: [] }],
+    ["getExpenseByFixedVariable", { fixed: [], variable: [] }],
+  ] as const)("%s returns the month and its coverage", async (name, result) => {
+    const response = await tools[name].execute!({ month: "2025-02" }, execOpts);
+    expect(response).toEqual({ month: "2025-02", coverage: "none", ...result });
+  });
+
+  it("getYearToDateSummary lists the months that are not complete", async () => {
+    const response = await tools.getYearToDateSummary.execute!({}, execOpts);
+    expect(response).toMatchObject({
+      year: 2025,
+      incompleteMonths: [{ month: "2025-02", coverage: "none" }],
+    });
+    expect(listMonthsOfYear).toHaveBeenCalledWith(2025);
+  });
+
+  it("getAvailableMonths lists incomplete months since the oldest listed month", async () => {
+    const months = [
+      { month: "2025-03", coverage: "complete" },
+      { month: "2025-01", coverage: "complete" },
+    ] as const;
+    vi.mocked(getAvailableMonths).mockResolvedValueOnce([...months]);
+    const response = await tools.getAvailableMonths.execute!({}, execOpts);
+    expect(response).toEqual({
+      months,
+      incompleteMonths: [{ month: "2025-02", coverage: "none" }],
+    });
+    expect(generateMonthRange).toHaveBeenLastCalledWith("2025-01", getJstYearMonthKey());
+  });
+
+  it("getAvailableMonths returns empty lists without transactions", async () => {
+    vi.mocked(generateMonthRange).mockClear();
+    const response = await tools.getAvailableMonths.execute!({}, execOpts);
+    expect(response).toEqual({ months: [], incompleteMonths: [] });
+    expect(generateMonthRange).not.toHaveBeenCalled();
   });
 });

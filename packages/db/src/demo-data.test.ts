@@ -13,6 +13,8 @@ import { drizzle } from "drizzle-orm/libsql";
  * - グループ外振替の検出
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
+import type { Db } from "./index";
+import { getMonthCoverages } from "./queries/summary";
 import * as schema from "./schema/schema";
 
 const dbPath = join(import.meta.dirname, "..", "..", "..", "data", "demo.db");
@@ -25,7 +27,7 @@ if (!demoDbExists && process.env.REQUIRE_DEMO_DB === "true") {
 
 describe.skipIf(!demoDbExists)("demo.db 整合性テスト", () => {
   let client: Client;
-  let db: ReturnType<typeof drizzle>;
+  let db: Db;
 
   const findRows = async (query: string) => {
     const result = await client.execute(query);
@@ -557,6 +559,23 @@ describe.skipIf(!demoDbExists)("demo.db 整合性テスト", () => {
         // 次の月か確認
         prev.setMonth(prev.getMonth() + 1);
         expect(prev.toISOString().slice(0, 7)).toBe(curr.toISOString().slice(0, 7));
+      }
+    });
+  });
+
+  describe("取得済みの記録", () => {
+    test("明細がある全月が全グループでcompleteになる", async () => {
+      const months = (
+        await db
+          .selectDistinct({ month: sql<string>`SUBSTR(${schema.transactions.date}, 1, 7)` })
+          .from(schema.transactions)
+          .all()
+      ).map((m) => m.month);
+      expect(months.length).toBeGreaterThan(0);
+
+      for (const group of await db.select().from(schema.groups).all()) {
+        const coverages = await getMonthCoverages(months, group.id, db);
+        expect(coverages).toEqual(months.map((month) => ({ month, coverage: "complete" })));
       }
     });
   });

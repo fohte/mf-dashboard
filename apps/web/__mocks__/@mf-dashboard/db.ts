@@ -42,6 +42,8 @@ export const buildExpenseSum = fn();
 export const getLatestMonthlySummary = fn(() => null);
 export const getMonthlySummaries = fn(() => []);
 export const getAvailableMonths = fn(() => []);
+export const getMonthCoverages = fn(() => []);
+export const listMonthsOfYear = fn(() => []);
 export const getMonthlySummaryByMonth = fn(() => null);
 export const getMonthlyCategoryTotals = fn(() => []);
 export const getYearToDateSummary = fn(() => null);

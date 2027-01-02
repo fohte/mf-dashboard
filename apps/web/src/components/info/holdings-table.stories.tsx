@@ -30,6 +30,7 @@ const summaryMock = {
   totalIncome: 350000,
   totalExpense: 220000,
   netIncome: 130000,
+  coverage: "complete" as const,
   totalAssets: 15000000,
   totalLiabilities: 2000000,
   netAssets: 13000000,

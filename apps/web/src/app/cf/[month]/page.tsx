@@ -1,5 +1,6 @@
 import {
   getAvailableMonths,
+  getMonthCoverages,
   getMonthlySummaryByMonth,
   isDatabaseAvailable,
 } from "@mf-dashboard/db";
@@ -14,7 +15,7 @@ import { SankeyDiagram } from "../../../components/info/sankey-diagram";
 import { TransactionTable } from "../../../components/info/transaction-table/transaction-table";
 import { MonthSelector } from "../../../components/layout/month-selector";
 import { PageLayout } from "../../../components/layout/page-layout";
-import { formatMonth } from "../../../lib/format";
+import { EmptyState } from "../../../components/ui/empty-state";
 import { formatCashFlowPageTitle } from "./page-title";
 
 export async function generateStaticParams() {
@@ -38,14 +39,30 @@ export async function CFMonthContent({ month, groupId }: { month: string; groupI
     notFound();
   }
 
+  const [{ coverage }] = await getMonthCoverages([month], groupId);
   const basePath = groupId ? `/${groupId}/cf` : "/cf";
+  const layoutProps = {
+    title: formatCashFlowPageTitle(month),
+    href: mfUrls.cashFlow,
+    options: <MonthSelector currentMonth={month} basePath={basePath} groupId={groupId} />,
+  };
+
+  if (coverage === "none") {
+    return (
+      <PageLayout {...layoutProps}>
+        <EmptyState message="この月の取引履歴はまだ取得していません" />
+      </PageLayout>
+    );
+  }
 
   return (
-    <PageLayout
-      title={`収支 - ${formatMonth(month)}`}
-      href={mfUrls.cashFlow}
-      options={<MonthSelector currentMonth={month} basePath={basePath} groupId={groupId} />}
-    >
+    <PageLayout {...layoutProps}>
+      {coverage === "partial" && (
+        <p className="text-sm text-muted-foreground">
+          この月は一部の日の取引履歴だけを取得済みです
+        </p>
+      )}
+
       <SankeyDiagram month={month} groupId={groupId} />
 
       <div className="grid gap-6 grid-cols-1 md:grid-cols-2">

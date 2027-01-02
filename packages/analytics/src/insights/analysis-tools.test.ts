@@ -137,7 +137,7 @@ describe("createAnalysisTools", () => {
       { month: "2025-03", totalIncome: 50000, totalExpense: 30000, netIncome: 20000 },
       { month: "2025-02", totalIncome: 310000, totalExpense: 210000, netIncome: 100000 },
       { month: "2025-01", totalIncome: 300000, totalExpense: 200000, netIncome: 100000 },
-    ]);
+    ] as any);
     const tools = createAnalysisTools(mockDb, groupId);
     await tools.analyzeMoMTrend.execute!({}, execOpts);
     expect(analyzeMoMTrend).toHaveBeenCalledWith([
@@ -151,9 +151,44 @@ describe("createAnalysisTools", () => {
       { month: "2025-03" },
       { month: "2025-02" },
       { month: "2025-01" },
-    ]);
+    ] as any);
     const tools = createAnalysisTools(mockDb, groupId);
     await tools.analyzeSpendingComparison.execute!({}, execOpts);
-    expect(analyzeSpendingComparison).toHaveBeenCalledWith(expect.anything(), "2025-02");
+    expect(analyzeSpendingComparison).toHaveBeenCalledWith(expect.anything(), "2025-02", [
+      "2025-02",
+      "2025-01",
+    ]);
+  });
+});
+
+describe("unfetched months", () => {
+  const summary = (month: string) => ({
+    month,
+    totalIncome: 300000,
+    totalExpense: 200000,
+    netIncome: 100000,
+  });
+  const summaries = ["2025-02", "2025-01", "2024-11"].map(summary);
+
+  it.each([
+    ["analyzeMoMTrend", analyzeMoMTrend, 0],
+    ["analyzeIncomeStability", analyzeIncomeStability, 0],
+    ["analyzeSavingsTrajectory", analyzeSavingsTrajectory, 1],
+  ] as const)("%s stops at the first missing month", async (name, analyzer, argIndex) => {
+    vi.mocked(getMonthlySummaries).mockResolvedValueOnce(summaries as any);
+    const tools = createAnalysisTools(mockDb, groupId);
+    await tools[name].execute!({}, execOpts);
+    expect(vi.mocked<AnyMock>(analyzer).mock.lastCall?.[argIndex]).toEqual(summaries.slice(0, 2));
+  });
+
+  it("analyzeSpendingComparison does not fetch months beyond a missing month", async () => {
+    vi.mocked(getAvailableMonths).mockResolvedValueOnce(summaries as any);
+    vi.mocked(getMonthlyCategoryTotals).mockClear();
+    const tools = createAnalysisTools(mockDb, groupId);
+    await tools.analyzeSpendingComparison.execute!({}, execOpts);
+    expect(vi.mocked(getMonthlyCategoryTotals).mock.calls.map(([month]) => month)).toEqual([
+      "2025-02",
+      "2025-01",
+    ]);
   });
 });

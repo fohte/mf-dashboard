@@ -14,26 +14,26 @@ import { analyzeMoMTrend } from "./analyze-mom-trend.js";
 import { analyzePortfolioRisk } from "./analyze-portfolio-risk.js";
 import { analyzeSavingsTrajectory } from "./analyze-savings-trajectory.js";
 import { analyzeSpendingComparison } from "./analyze-spending-comparison.js";
-import { excludeCurrentMonth, getCurrentMonth } from "./analyzer-utils.js";
+import { excludeCurrentMonth, takeContiguousMonths } from "./analyzer-utils.js";
+
+const CONTIGUOUS_NOTE = "今月を除く最新の取得済みの月から、未取得の月を挟まず連続する月だけが対象";
 
 export function createAnalysisTools(db: Db, groupId: string) {
+  const getCompletedSummaries = async () =>
+    takeContiguousMonths(excludeCurrentMonth(await getMonthlySummaries({ groupId }, db)));
+
   return {
     analyzeMoMTrend: tool({
-      description:
-        "月次収支の前月比トレンドを分析。各月の変化率・連続増減ストリーク・3/6ヶ月平均を計算",
+      description: `月次収支の前月比トレンドを分析。各月の変化率・連続増減ストリーク・3/6ヶ月平均を計算。${CONTIGUOUS_NOTE}`,
       inputSchema: z.object({}),
-      execute: async () => {
-        const summaries = excludeCurrentMonth(await getMonthlySummaries({ groupId }, db));
-        return analyzeMoMTrend(summaries);
-      },
+      execute: async () => analyzeMoMTrend(await getCompletedSummaries()),
     }),
     analyzeSpendingComparison: tool({
-      description: "カテゴリ別支出を過去平均と比較。乖離度・異常検出・新規カテゴリを特定",
+      description: `カテゴリ別支出を過去平均と比較。乖離度・異常検出・新規カテゴリを特定。${CONTIGUOUS_NOTE}`,
       inputSchema: z.object({}),
       execute: async () => {
-        const currentMonth = getCurrentMonth();
-        const monthObjects = (await getAvailableMonths(groupId, db)).filter(
-          (m) => m.month !== currentMonth,
+        const monthObjects = takeContiguousMonths(
+          excludeCurrentMonth(await getAvailableMonths(groupId, db)),
         );
         if (monthObjects.length === 0) {
           return { categories: [], newCategories: [] };
@@ -44,7 +44,7 @@ export function createAnalysisTools(db: Db, groupId: string) {
           months.map((m) => getMonthlyCategoryTotals(m, groupId, db)),
         );
         const flatTotals = allCategoryTotals.flat();
-        return analyzeSpendingComparison(flatTotals, latestMonth);
+        return analyzeSpendingComparison(flatTotals, latestMonth, months);
       },
     }),
     analyzePortfolioRisk: tool({
@@ -74,12 +74,10 @@ export function createAnalysisTools(db: Db, groupId: string) {
       },
     }),
     analyzeSavingsTrajectory: tool({
-      description:
-        "貯蓄の推移分析。緊急予備資金月数の変化・方向・主因、貯蓄率履歴・トレンド、6ヶ月目標までの予測を提供",
+      description: `貯蓄の推移分析。緊急予備資金月数の変化・方向・主因、貯蓄率履歴・トレンド、6ヶ月目標までの予測を提供。貯蓄率履歴は${CONTIGUOUS_NOTE}`,
       inputSchema: z.object({}),
       execute: async () => {
         const metrics = await getFinancialMetrics(groupId, db);
-        const summaries = await getMonthlySummaries({ groupId }, db);
 
         if (!metrics) {
           return {
@@ -97,16 +95,13 @@ export function createAnalysisTools(db: Db, groupId: string) {
           };
         }
 
-        return analyzeSavingsTrajectory(metrics.savings, excludeCurrentMonth(summaries));
+        return analyzeSavingsTrajectory(metrics.savings, await getCompletedSummaries());
       },
     }),
     analyzeIncomeStability: tool({
-      description: "収入の安定性分析。変動係数・安定性分類・外れ値月・傾向を算出",
+      description: `収入の安定性分析。変動係数・安定性分類・外れ値月・傾向を算出。${CONTIGUOUS_NOTE}`,
       inputSchema: z.object({}),
-      execute: async () => {
-        const summaries = excludeCurrentMonth(await getMonthlySummaries({ groupId }, db));
-        return analyzeIncomeStability(summaries);
-      },
+      execute: async () => analyzeIncomeStability(await getCompletedSummaries()),
     }),
   };
 }

@@ -51,9 +51,23 @@
 
 取得済み日付の全体・月別一覧には、口座が `group_accounts` にない明細も表示済みの内容で含まれます。口座別一覧は従来どおりグループ内口座を対象にします。`getTransactions` に `includeTransferTargetAccounts: true` を渡す口座収支予測は、保存済み表示を使わず、生の取引と口座所属で判定します。
 
-`getAvailableMonths` はグループの対象となる取引の最古の月から現在の JST 月までを返します。対象はグループ内口座の取引で、「グループ選択なし」の場合は後述の取引も含みます。保有資産、負債、資産推移は保存済みグループ表示の対象外です。
+保有資産、負債、資産推移は保存済みグループ表示の対象外です。
 
-チャット SQL sandbox では、取得済み日付の `transactions` は表示明細だけに限定され、表示値で上書きされます。表示で振替の明細は `is_internal_transfer = 1` として収支から除外します。sandbox は `group_cash_flow_periods` と `group_cash_flow_items` を公開しません。sandbox の `transactions` は現在グループに限定済みなので、SQL で `group_accounts` や `:groupId` により再度絞りません。口座別・他のグループ別テーブルでは、それぞれの説明に従って絞ります。
+## 取得状態と月の一覧
+
+取得状態は暦月と表示ごとに判定します。記録は、グループ ID `0` では `cash_flow_periods`、ほかのグループでは `group_cash_flow_periods` を使い、`month` ではなく日付の範囲を見ます。
+
+| `coverage` | 条件                                                    |
+| ---------- | ------------------------------------------------------- |
+| `complete` | 月の全日 (今月は JST の今日まで) が記録の期間に含まれる |
+| `none`     | 記録に含まれる日も、その表示に出る明細もない            |
+| `partial`  | それ以外                                                |
+
+`getAvailableMonths` と `getMonthlySummaries` は、明細が最初にある月から現在の JST 月までのうち、`none` を除く月を返します。対象の明細はグループ内口座の取引、グループ外からの振替、保存済みグループ表示の明細で、「グループ選択なし」の場合は後述の取引も含みます。
+
+## チャット SQL sandbox
+
+チャット SQL sandbox では、取得済み日付の `transactions` は表示明細だけに限定され、表示値で上書きされます。表示で振替の明細は `is_internal_transfer = 1` として収支から除外します。`cash_flow_periods` は選択中の表示の取得記録です。sandbox は `group_cash_flow_periods` と `group_cash_flow_items` を公開しません。sandbox の `transactions` は現在グループに限定済みなので、SQL で `group_accounts` や `:groupId` により再度絞りません。口座別・他のグループ別テーブルでは、それぞれの説明に従って絞ります。
 
 ## グループ選択なし
 
@@ -64,6 +78,7 @@
 ## 関連コード
 
 - `packages/db/src/shared/group-cash-flow-view.ts`: 保存期間の判定と保存済み表示の取得
+- `packages/db/src/shared/cash-flow-coverage.ts`: 月の取得状態の判定
 - `packages/db/src/shared/transfer.ts`: 通常明細 mirror の照合と振替変換
 - `packages/db/src/queries/transaction.ts`: 明細一覧
 - `packages/db/src/queries/summary.ts`: 収支と分類別合計

@@ -1,3 +1,4 @@
+import { getMonthCoverages, listMonthsOfYear } from "@mf-dashboard/db";
 import { mfUrls } from "@mf-dashboard/meta/urls";
 import type { Metadata } from "next";
 import { Suspense } from "react";
@@ -8,6 +9,7 @@ import { TransactionStats } from "../../components/info/transaction-stats";
 import { TransactionTable } from "../../components/info/transaction-table/transaction-table";
 import { PageLayout } from "../../components/layout/page-layout";
 import { AmountDisplay } from "../../components/ui/amount-display";
+import { getShortMonth } from "../../lib/format";
 import { getAllMonthlySummaries } from "../../lib/monthly-summaries";
 import { isStaticExport } from "../../lib/static-export";
 import { CFTabProvider, CFTabSelector, CFTabContent } from "./_components/cf-tabs";
@@ -45,6 +47,12 @@ export async function CFContent({ groupId, tab, year }: CFContentProps) {
     {} as Record<string, typeof monthlySummaries>,
   );
 
+  // Unfetched months are missing from the summaries, so ask for every month of the shown years.
+  const years = Object.keys(summariesByYear);
+  const coverages = years.length
+    ? await getMonthCoverages(years.flatMap(listMonthsOfYear), groupId)
+    : [];
+
   // Build href with groupId prefix
   const cfPath = groupId ? `/${groupId}/cf` : "/cf";
 
@@ -62,6 +70,13 @@ export async function CFContent({ groupId, tab, year }: CFContentProps) {
           const yearIncome = summaries.reduce((sum, s) => sum + s.totalIncome, 0);
           const yearExpense = summaries.reduce((sum, s) => sum + s.totalExpense, 0);
           const yearBalance = yearIncome - yearExpense;
+          const monthsWith = (coverage: "none" | "partial") =>
+            coverages
+              .filter((c) => c.month.startsWith(`${year}-`) && c.coverage === coverage)
+              .map((c) => getShortMonth(c.month))
+              .join("、");
+          const unfetchedMonths = monthsWith("none");
+          const partialMonths = monthsWith("partial");
 
           return (
             <div key={year} className="space-y-4">
@@ -88,6 +103,13 @@ export async function CFContent({ groupId, tab, year }: CFContentProps) {
                   </p>
                 </div>
               </div>
+
+              {(unfetchedMonths || partialMonths) && (
+                <div className="text-sm text-muted-foreground">
+                  {unfetchedMonths && <p>未取得の月: {unfetchedMonths}</p>}
+                  {partialMonths && <p>一部の日だけ取得済みの月: {partialMonths}</p>}
+                </div>
+              )}
 
               {/* Category breakdown for the year */}
               <TransactionStats year={year} groupId={groupId} />

@@ -41,7 +41,7 @@ export async function getGroupCashFlowPeriodRanges(
 }
 
 /** 除外条件は明細の行ごとに期間の数だけ評価されるため、連続する期間はまとめる。 */
-function mergePeriods(periods: GroupCashFlowPeriodRange[]) {
+export function mergePeriods(periods: Array<{ periodStart: string; periodEnd: string }>) {
   const merged: Array<{ periodStart: string; periodEnd: string }> = [];
   for (const { periodStart, periodEnd } of [...periods].sort((a, b) =>
     a.periodStart.localeCompare(b.periodStart),
@@ -84,16 +84,36 @@ function buildViewPeriodJoinCondition(groupId: string, hasDateRange = false) {
   );
 }
 
-export async function getGroupCashFlowViewYears(db: Db, groupId: string) {
-  return db
-    .selectDistinct({ year: sql<string>`substr(${schema.transactions.date}, 1, 4)` })
+/**
+ * Distinct years (length 4) or months (length 7) that have a transaction in the group's cash flow:
+ * saved views on the dates they cover, and transactions matching `uncoveredRows` elsewhere.
+ */
+export async function getCashFlowDatePrefixes(
+  db: Db,
+  groupId: string,
+  length: 4 | 7,
+  uncoveredRows: SQL | undefined,
+): Promise<Set<string>> {
+  const prefix = sql<string>`substr(${schema.transactions.date}, 1, ${sql.raw(String(length))})`;
+  const periods = await getGroupCashFlowPeriodRanges(db, groupId);
+  const uncovered = await db
+    .selectDistinct({ prefix })
     .from(schema.transactions)
-    .innerJoin(
-      schema.groupCashFlowItems,
-      eq(schema.groupCashFlowItems.mfId, schema.transactions.mfId),
-    )
-    .innerJoin(schema.groupCashFlowPeriods, buildViewPeriodJoinCondition(groupId))
+    .where(and(uncoveredRows, buildUncoveredGroupCashFlowDateCondition(periods)))
     .all();
+  const saved =
+    periods.length === 0
+      ? []
+      : await db
+          .selectDistinct({ prefix })
+          .from(schema.transactions)
+          .innerJoin(
+            schema.groupCashFlowItems,
+            eq(schema.groupCashFlowItems.mfId, schema.transactions.mfId),
+          )
+          .innerJoin(schema.groupCashFlowPeriods, buildViewPeriodJoinCondition(groupId))
+          .all();
+  return new Set([...uncovered, ...saved].map((row) => row.prefix));
 }
 
 export async function getGroupCashFlowViewTransactions(

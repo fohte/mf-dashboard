@@ -1283,6 +1283,38 @@ describe("executeReadOnlyQuery", () => {
     });
   });
 
+  it.each([
+    ["0", [{ month: "2026-06", transaction_count: 7 }]],
+    ["group-a", [{ month: "2026-07", transaction_count: 1 }]],
+    ["group-b", []],
+  ])("cash_flow_periodsは選択中の表示(%s)の記録だけを返す", async (groupId, rows) => {
+    const now = new Date().toISOString();
+    await db.insert(schema.cashFlowPeriods).values({
+      month: "2026-06",
+      periodStart: "2026-06-01",
+      periodEnd: "2026-06-30",
+      transactionCount: 7,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await createTestGroupCashFlowPeriod(db, {
+      groupId: "group-a",
+      month: "2026-07",
+      periodStart: "2026-07-01",
+      periodEnd: "2026-07-31",
+      items: [{ mfId: "transaction-a", type: "expense" }],
+    });
+
+    const result = await executeReadOnlyQuery(
+      db,
+      "SELECT month, transaction_count FROM cash_flow_periods ORDER BY month",
+      groupId,
+      databasePath,
+    );
+
+    expect(result.rows).toEqual(rows);
+  });
+
   it("schema外のtableを拒否する", async () => {
     await expect(
       executeReadOnlyQuery(db, "SELECT name FROM sqlite_master", "group-a", databasePath),
