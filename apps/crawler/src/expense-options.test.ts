@@ -85,6 +85,7 @@ describe("toSourceName", () => {
     ["Example Bank（0円）", "Example Bank"],
     ["Example Pay (Sub) (1,200円)", "Example Pay (Sub)"],
     ["Example Pay (Sub)", "Example Pay (Sub)"],
+    ["Example (日本円)", "Example (日本円)"],
     ["なし", "なし"],
   ])("strips only the trailing balance of %s", (label, expected) => {
     expect(toSourceName(label)).toBe(expected);

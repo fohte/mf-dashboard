@@ -58,7 +58,7 @@ async function saveOptions(filePath: string, options: SavedExpenseOptions): Prom
 
 // The balance changes over time, so it is not part of the name.
 export function toSourceName(label: string): string {
-  return label.replace(/\s*[(（][^()（）]*円[)）]\s*$/, "").trim();
+  return label.replace(/\s*[(（][^()（）]*\d\s*円[)）]\s*$/, "").trim();
 }
 
 export async function readExpenseOptions(page: Page): Promise<ExpenseOptions> {
