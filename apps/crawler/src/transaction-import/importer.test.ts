@@ -1,4 +1,5 @@
 import type { ImportedPaymentMapping } from "@mf-dashboard/db/repository/imported-payments";
+import type { ManualExpense } from "@mf-dashboard/db/repository/manual-expenses";
 import type { ImportedChargeCandidateRow } from "@mf-dashboard/db/repository/transactions";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import type { Page } from "playwright";
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   fetchImportedTransactions:
     vi.fn<(baseUrl: string, from: string) => Promise<TransactionImportResult>>(),
   getDb: vi.fn<() => object>(),
+  getManualExpenses: vi.fn<(db: object) => Promise<ManualExpense[]>>(),
   assertImportedAccountsAvailable: vi.fn<(...args: unknown[]) => Promise<void>>(),
   getImportedChargeCandidateRows:
     vi.fn<(db: object, from: string) => Promise<ImportedChargeCandidateRow[]>>(),
@@ -48,6 +50,9 @@ vi.mock("@mf-dashboard/db/repository/imported-payments", () => ({
   confirmImportedPaymentMapping: mocks.confirmImportedPaymentMapping,
   getImportedPaymentMappings: mocks.getImportedPaymentMappings,
   recordImportedPaymentMappings: mocks.recordImportedPaymentMappings,
+}));
+vi.mock("@mf-dashboard/db/repository/manual-expenses", () => ({
+  getManualExpenses: mocks.getManualExpenses,
 }));
 vi.mock("../logger.js", () => ({ info: mocks.info, warn: mocks.warn }));
 vi.mock("../scrapers/cash-flow-history.js", () => ({
@@ -176,6 +181,7 @@ beforeEach(() => {
   databaseMappings = [];
   events = [];
   mocks.getDb.mockReturnValue({});
+  mocks.getManualExpenses.mockResolvedValue([]);
   mocks.assertImportedAccountsAvailable.mockResolvedValue(undefined);
   mocks.getImportedChargeCandidateRows.mockResolvedValue([]);
   mocks.getImportedPaymentMappings.mockImplementation(async () => [...databaseMappings]);

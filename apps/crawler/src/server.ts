@@ -15,15 +15,24 @@ import {
 import { getCrawlerRunStatePath } from "./crawler-run-state.js";
 import { createExpenseOptionsService } from "./expense-options.js";
 import { error, info } from "./logger.js";
+import {
+  createManualExpenseService,
+  DatabaseUnavailableError,
+  type ExpenseRegistration,
+  type ManualExpenseService,
+  parseExpenseInput,
+} from "./manual-expense.js";
 import { captureExceptionOnce, initializeObservability } from "./observability.js";
 
 const DEFAULT_PORT = 8766;
 const DEFAULT_HOST = "127.0.0.1";
+const MAX_BODY_LENGTH = 16 * 1024;
 
 initializeObservability();
 
 interface CrawlerTriggerServerOptions {
   getExpenseOptions?: ReturnType<typeof createExpenseOptionsService>;
+  expenses?: ManualExpenseService;
   getState?: () => Promise<CrawlerRunState>;
   startRun?: () => Promise<CrawlerRunState>;
   watchState?: (onChange: () => void, onError: (err: Error) => void) => Promise<() => void>;
@@ -58,6 +67,68 @@ function hasValidBearerToken(request: IncomingMessage, expectedToken: string | u
   const expected = Buffer.from(expectedToken);
   const supplied = Buffer.from(suppliedToken);
   return expected.length === supplied.length && timingSafeEqual(expected, supplied);
+}
+
+async function readJson(request: IncomingMessage): Promise<unknown> {
+  let body = "";
+  request.setEncoding("utf8");
+  for await (const chunk of request) {
+    body += chunk;
+    if (body.length > MAX_BODY_LENGTH) return undefined;
+  }
+  try {
+    return JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+}
+
+function respondWithExpense(response: ServerResponse, registration: ExpenseRegistration): void {
+  const { status, sync } = registration;
+  const unfinished =
+    status === "queued" ||
+    status === "processing" ||
+    (status === "registered" && sync === "pending");
+  json(response, unfinished ? 202 : 200, registration);
+}
+
+async function handleExpenses(
+  request: IncomingMessage,
+  response: ServerResponse,
+  pathname: string,
+  expenses: ManualExpenseService,
+): Promise<void> {
+  const requestId = pathname.slice("/expenses/".length);
+  const creating = pathname === "/expenses";
+  if (request.method !== (creating ? "POST" : "GET")) {
+    methodNotAllowed(response);
+    return;
+  }
+  if (!hasValidBearerToken(request, process.env.EXPENSE_API_TOKEN)) {
+    json(response, 401, { error: "unauthorized" });
+    return;
+  }
+
+  try {
+    if (!creating) {
+      const registration = await expenses.get(requestId);
+      if (registration) respondWithExpense(response, registration);
+      else json(response, 404, { error: "not found" });
+      return;
+    }
+
+    const input = parseExpenseInput(await readJson(request));
+    if (typeof input === "string") {
+      json(response, 400, { error: "invalid_request", field: input });
+      return;
+    }
+    const registration = await expenses.register(input);
+    if (registration === "mismatch") json(response, 409, { error: "request_mismatch" });
+    else respondWithExpense(response, registration);
+  } catch (err) {
+    if (!(err instanceof DatabaseUnavailableError)) throw err;
+    json(response, 503, { error: "database_unavailable" });
+  }
 }
 
 async function watchCrawlerState(
@@ -240,6 +311,7 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
   const startRun = options.startRun ?? startCrawlerRun;
   const watchState = options.watchState ?? watchCrawlerState;
   const getExpenseOptions = options.getExpenseOptions ?? createExpenseOptionsService();
+  const expenses = options.expenses ?? createManualExpenseService();
 
   return createServer(async (request: IncomingMessage, response: ServerResponse) => {
     try {
@@ -296,6 +368,11 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
         return;
       }
 
+      if (url.pathname === "/expenses" || url.pathname.startsWith("/expenses/")) {
+        await handleExpenses(request, response, url.pathname, expenses);
+        return;
+      }
+
       if (url.pathname === "/expense-options") {
         if (request.method !== "GET") {
           methodNotAllowed(response);
@@ -331,8 +408,12 @@ export function createCrawlerTriggerServer(options: CrawlerTriggerServerOptions 
   });
 }
 
-export function listenCrawlerTriggerServer(port = DEFAULT_PORT, host = DEFAULT_HOST): Server {
-  const server = createCrawlerTriggerServer();
+export function listenCrawlerTriggerServer(
+  port = DEFAULT_PORT,
+  host = DEFAULT_HOST,
+  options: CrawlerTriggerServerOptions = {},
+): Server {
+  const server = createCrawlerTriggerServer(options);
   server.listen(port, host, () => {
     info(`Crawler trigger server listening on ${host}:${port}`);
   });
@@ -340,8 +421,18 @@ export function listenCrawlerTriggerServer(port = DEFAULT_PORT, host = DEFAULT_H
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const expenses = createManualExpenseService();
   listenCrawlerTriggerServer(
     Number(process.env.CRAWLER_PORT) || DEFAULT_PORT,
     process.env.CRAWLER_HOST?.trim() || DEFAULT_HOST,
+    { expenses },
   );
+  if (process.env.EXPENSE_API_TOKEN) {
+    void expenses.resume().catch((err) => {
+      // Nothing can be queued before the database exists.
+      if (err instanceof DatabaseUnavailableError) return;
+      error("Failed to resume queued expenses:", err);
+      captureExceptionOnce(err);
+    });
+  }
 }

@@ -3,6 +3,11 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CrawlerAlreadyRunningError, type CrawlerRunState } from "./crawler-run-lock.js";
+import {
+  DatabaseUnavailableError,
+  type ExpenseRegistration,
+  type ManualExpenseService,
+} from "./manual-expense.js";
 import { captureExceptionOnce } from "./observability.js";
 import {
   createCrawlerTriggerServer,
@@ -306,5 +311,95 @@ describe("GET /expense-options", () => {
 
     await expect(request(getExpenseOptions, supplied)).resolves.toMatchObject({ status: 401 });
     expect(getExpenseOptions).not.toHaveBeenCalled();
+  });
+});
+
+describe("expense registration endpoints", () => {
+  const originalExpenseToken = process.env.EXPENSE_API_TOKEN;
+  const requestId = "00000000-0000-4000-8000-000000000001";
+  const body = { requestId, amount: 500, description: "Example Store", source: "なし" };
+  const registration: ExpenseRegistration = {
+    requestId,
+    date: "2026-01-01",
+    status: "registered",
+    category: "applied",
+    sync: "synced",
+  };
+
+  beforeEach(() => {
+    process.env.EXPENSE_API_TOKEN = "expense-token";
+  });
+
+  afterEach(() => {
+    if (originalExpenseToken === undefined) delete process.env.EXPENSE_API_TOKEN;
+    else process.env.EXPENSE_API_TOKEN = originalExpenseToken;
+  });
+
+  async function request(
+    result: ExpenseRegistration | "mismatch" | null | Error,
+    { method = "POST", path = "/expenses", token = "expense-token", payload = body as object } = {},
+  ) {
+    const handle = async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    };
+    const expenses = {
+      register: vi.fn<ManualExpenseService["register"]>(handle as ManualExpenseService["register"]),
+      get: vi.fn<ManualExpenseService["get"]>(handle as ManualExpenseService["get"]),
+      resume: vi.fn<ManualExpenseService["resume"]>(),
+    };
+    const baseUrl = await listen(createCrawlerTriggerServer({ expenses }));
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}` },
+      ...(method === "POST" && { body: JSON.stringify(payload) }),
+    });
+    return { status: response.status, body: await response.json(), expenses };
+  }
+
+  test.each([
+    ["a finished registration", registration, 200],
+    ["a queued registration", { ...registration, status: "queued" as const }, 202],
+    ["a registration being synced", { ...registration, sync: "pending" as const }, 202],
+  ])("responds to %s", async (_name, result, status) => {
+    await expect(request(result)).resolves.toMatchObject({ status, body: result });
+  });
+
+  test.each([
+    ["a request ID used for other content", "mismatch" as const, 409, "request_mismatch"],
+    ["a missing database", new DatabaseUnavailableError(), 503, "database_unavailable"],
+  ])("rejects %s", async (_name, result, status, error) => {
+    await expect(request(result)).resolves.toMatchObject({ status, body: { error } });
+  });
+
+  test("names the invalid field without registering", async () => {
+    const response = await request(registration, { payload: { ...body, amount: 0 } });
+
+    expect(response).toMatchObject({
+      status: 400,
+      body: { error: "invalid_request", field: "amount" },
+    });
+    expect(response.expenses.register).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["POST", "/expenses"],
+    ["GET", `/expenses/${requestId}`],
+  ])("accepts only the expense token for %s %s", async (method, path) => {
+    const response = await request(registration, { method, path, token: "refresh-token" });
+
+    expect(response.status).toBe(401);
+    expect(response.expenses.register).not.toHaveBeenCalled();
+    expect(response.expenses.get).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [registration, 200],
+    [null, 404],
+  ])("reads a registration by request ID: %#", async (result, status) => {
+    const response = await request(result, { method: "GET", path: `/expenses/${requestId}` });
+
+    expect(response.status).toBe(status);
+    expect(response.expenses.get).toHaveBeenCalledWith(requestId);
   });
 });

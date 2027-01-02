@@ -5,6 +5,7 @@ import {
   getImportedPaymentMappings,
   recordImportedPaymentMappings,
 } from "@mf-dashboard/db/repository/imported-payments";
+import { getManualExpenses, type ManualExpense } from "@mf-dashboard/db/repository/manual-expenses";
 import {
   getImportedChargeCandidateRows,
   registerCashFlowRefetchMonth,
@@ -37,6 +38,7 @@ import {
   switchImportedChargeToTransfer,
 } from "./money-forward.js";
 import {
+  findForeignManualExpenseIds,
   findNewImportedPaymentRow,
   planImportedRegistrations,
   selectUnregisteredImportedPayments,
@@ -80,18 +82,29 @@ function buildPeriodPlans(
   periods: readonly PeriodPayments[],
   awaitingConfirmationIds: ReadonlySet<number>,
   confirmedMoneyForwardIds: ReadonlySet<string>,
+  manualExpenses: readonly ManualExpense[],
+  account: string,
 ): PeriodPlan[] {
   return periods.map((period) => {
+    const claimedIds = new Set([
+      ...confirmedMoneyForwardIds,
+      ...findForeignManualExpenseIds(
+        manualExpenses,
+        period.items,
+        account,
+        confirmedMoneyForwardIds,
+      ),
+    ]);
     const awaitingConfirmationInPeriod = period.entries.filter((payment) =>
       awaitingConfirmationIds.has(payment.id),
     );
     const recoveryPlan = planImportedRegistrations(
       awaitingConfirmationInPeriod,
       period.items,
-      confirmedMoneyForwardIds,
+      claimedIds,
     );
     const usedMoneyForwardIds = new Set([
-      ...confirmedMoneyForwardIds,
+      ...claimedIds,
       ...recoveryPlan.mappings.map((mapping) => mapping.moneyForwardTransactionId),
     ]);
     const newInPeriod = period.entries.filter(
@@ -192,6 +205,8 @@ async function importIntoMoneyForward(
       periodPayments,
       awaitingConfirmationIds,
       confirmedMoneyForwardIds,
+      await getManualExpenses(db),
+      account,
     );
 
     for (const { period, recoveredMappings } of periodPlans) {

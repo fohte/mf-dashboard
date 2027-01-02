@@ -1,7 +1,9 @@
 import type { ImportedPaymentMapping } from "@mf-dashboard/db/repository/imported-payments";
+import type { ManualExpense } from "@mf-dashboard/db/repository/manual-expenses";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import { findNewExpenseRows } from "../expense-registration.js";
 import type { ImportedTransaction } from "./api.js";
+import { normalizeAccountName } from "./transfer.js";
 
 export interface ImportedPaymentGroup {
   key: string;
@@ -71,6 +73,35 @@ export function isMatchingImportedExpense(
     normalizeImportedDescription(item.description) ===
       normalizeImportedDescription(payment.description)
   );
+}
+
+/**
+ * Rows of manual expenses paid from another account, which must not be taken for source payments.
+ */
+export function findForeignManualExpenseIds(
+  expenses: readonly ManualExpense[],
+  items: readonly CashFlowItem[],
+  account: string,
+  claimedIds: ReadonlySet<string>,
+): Set<string> {
+  const foreign = expenses.filter(
+    (expense) => normalizeAccountName(expense.source) !== normalizeAccountName(account),
+  );
+  const ids = new Set(foreign.flatMap((expense) => expense.mfId ?? []));
+  for (const expense of foreign) {
+    const { previousMfIds } = expense;
+    // A send without a confirmed row may still have added one.
+    if (expense.mfId || !previousMfIds) continue;
+    const row = items.find(
+      (item) =>
+        !claimedIds.has(item.mfId) &&
+        !ids.has(item.mfId) &&
+        !previousMfIds.includes(item.mfId) &&
+        isMatchingImportedExpense(item, expense),
+    );
+    if (row) ids.add(row.mfId);
+  }
+  return ids;
 }
 
 export function planImportedRegistrations(

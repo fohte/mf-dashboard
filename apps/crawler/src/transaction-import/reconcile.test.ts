@@ -1,7 +1,9 @@
+import type { ManualExpense } from "@mf-dashboard/db/repository/manual-expenses";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
 import { describe, expect, test } from "vitest";
 import type { ImportedTransaction } from "./api.js";
 import {
+  findForeignManualExpenseIds,
   findNewImportedPaymentRow,
   groupImportedPayments,
   isMatchingImportedExpense,
@@ -225,5 +227,49 @@ describe("source payment reconciliation", () => {
     expect(() =>
       findNewImportedPaymentRow(new Set(), [cashFlowItem("mf-other", item)], payment(1), "2025-02"),
     ).toThrow(/0 matching rows/);
+  });
+});
+
+function manualExpense(options: Partial<ManualExpense> = {}): ManualExpense {
+  return {
+    ...payment(1),
+    requestId: "00000000-0000-4000-8000-000000000001",
+    inputDate: null,
+    source: "Wallet A",
+    category: null,
+    subCategory: null,
+    allowDuplicate: false,
+    status: "registered",
+    reason: null,
+    candidates: null,
+    previousMfIds: [],
+    mfId: "mf-manual",
+    categoryStatus: "skipped",
+    syncStatus: "synced",
+    queuedAt: "",
+    createdAt: "",
+    updatedAt: "",
+    ...options,
+  } as ManualExpense;
+}
+
+describe("findForeignManualExpenseIds", () => {
+  const items = [cashFlowItem("mf-old"), cashFlowItem("mf-manual")];
+  const unconfirmed = { status: "unknown", mfId: null, previousMfIds: ["mf-old"] } as const;
+
+  test.each([
+    ["a row registered from another account", {}, ["mf-manual"]],
+    ["a row registered from the import account", { source: " wallet b " }, []],
+    ["the row of an unconfirmed send", unconfirmed, ["mf-manual"]],
+    ["nothing for an expense that was never sent", { mfId: null, previousMfIds: null }, []],
+  ])("claims %s", (_name, options, expected) => {
+    const ids = findForeignManualExpenseIds(
+      [manualExpense(options as Partial<ManualExpense>)],
+      items,
+      "Wallet B",
+      new Set(),
+    );
+
+    expect([...ids]).toEqual(expected);
   });
 });
