@@ -1,5 +1,6 @@
 import type { ImportedPaymentMapping } from "@mf-dashboard/db/repository/imported-payments";
 import type { CashFlowItem } from "@mf-dashboard/db/types";
+import { findNewExpenseRows } from "../expense-registration.js";
 import type { ImportedTransaction } from "./api.js";
 
 export interface ImportedPaymentGroup {
@@ -72,18 +73,6 @@ export function isMatchingImportedExpense(
   );
 }
 
-function isMatchingImportedExpenseDateAndAmount(
-  item: CashFlowItem,
-  payment: Pick<ImportedTransaction, "date" | "amount">,
-): boolean {
-  return (
-    item.type === "expense" &&
-    !item.isTransfer &&
-    item.date === payment.date &&
-    item.amount === payment.amount
-  );
-}
-
 export function planImportedRegistrations(
   payments: readonly ImportedTransaction[],
   existingItems: readonly CashFlowItem[],
@@ -130,11 +119,7 @@ export function findNewImportedPaymentRow(
   payment: Pick<ImportedTransaction, "id" | "date" | "amount">,
   month: string,
 ): string {
-  const matches = existingItems.filter(
-    (item) =>
-      !previousMoneyForwardIds.has(item.mfId) &&
-      isMatchingImportedExpenseDateAndAmount(item, payment),
-  );
+  const matches = findNewExpenseRows(previousMoneyForwardIds, existingItems, payment);
 
   if (matches.length !== 1 || !matches[0]) {
     throw new Error(

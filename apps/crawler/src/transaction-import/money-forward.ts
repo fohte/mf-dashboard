@@ -1,4 +1,5 @@
 import type { Page } from "playwright";
+import { submitExpense } from "../expense-registration.js";
 import type { ImportedTransaction } from "./api.js";
 import { containsAccount, normalizeAccountName, type ImportedChargeRowState } from "./transfer.js";
 
@@ -94,63 +95,20 @@ export async function submitImportedPayment(
   payment: Pick<ImportedTransaction, "date" | "description" | "amount">,
   subAccountIdHash: string,
 ): Promise<void> {
-  let result:
-    | { kind: "response"; status: number; ok: boolean }
-    | { kind: "invalid_form" }
-    | { kind: "missing_csrf" };
-  try {
-    result = await page.evaluate(
-      async ({ date, description, amount, subAccountId }) => {
-        const form = document.querySelector<HTMLFormElement>(
-          "form#form-user-asset-act[action='/cf/create']",
-        );
-        if (!form) return { kind: "invalid_form" } as const;
-        const csrfToken =
-          document.querySelector<HTMLMetaElement>("meta[name='csrf-token']")?.content;
-        if (!csrfToken) return { kind: "missing_csrf" } as const;
-
-        const formData = new FormData(form);
-        formData.set("user_asset_act[updated_at]", date.replaceAll("-", "/"));
-        formData.set("user_asset_act[amount]", String(amount));
-        formData.set("user_asset_act[sub_account_id_hash]", subAccountId);
-        formData.set("user_asset_act[content]", description);
-        formData.set("commit", "保存する");
-        const body = new URLSearchParams();
-        for (const [name, value] of formData.entries()) {
-          if (typeof value === "string") body.append(name, value);
-        }
-
-        const response = await fetch(form.getAttribute("action") ?? "/cf/create", {
-          method: "POST",
-          headers: {
-            Accept: "*/*;q=0.5, text/javascript, application/javascript",
-            "X-CSRF-Token": csrfToken,
-            "X-Requested-With": "XMLHttpRequest",
-          },
-          body,
-          redirect: "manual",
-        });
-        return { kind: "response", status: response.status, ok: response.ok } as const;
-      },
-      {
-        date: payment.date,
-        description: payment.description,
-        amount: payment.amount,
-        subAccountId: subAccountIdHash,
-      },
+  const result = await submitExpense(page, payment, subAccountIdHash);
+  if (result.kind === "not_sent") {
+    throw new Error(
+      result.reason === "invalid_form"
+        ? "Money Forward payment form is unavailable."
+        : "Money Forward CSRF token is unavailable.",
     );
-  } catch {
-    throw new Error("Could not submit a source payment to Money Forward.");
   }
-
-  if (result.kind === "invalid_form") {
-    throw new Error("Money Forward payment form is unavailable.");
-  }
-  if (result.kind === "missing_csrf") {
-    throw new Error("Money Forward CSRF token is unavailable.");
-  }
-  if (!result.ok) {
-    throw new Error(`Money Forward rejected a source payment (HTTP ${result.status}).`);
+  if (result.kind === "unconfirmed") {
+    throw new Error(
+      result.status === null
+        ? "Could not submit a source payment to Money Forward."
+        : `Money Forward rejected a source payment (HTTP ${result.status}).`,
+    );
   }
 }
 
